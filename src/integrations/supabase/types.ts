@@ -14,13 +14,217 @@ export type Database = {
   }
   public: {
     Tables: {
-      [_ in never]: never
+      extraction_emails: {
+        Row: {
+          country: string
+          created_at: string
+          email: string
+          id: number
+          job_id: string
+          source_url: string
+        }
+        Insert: {
+          country: string
+          created_at?: string
+          email: string
+          id?: never
+          job_id: string
+          source_url: string
+        }
+        Update: {
+          country?: string
+          created_at?: string
+          email?: string
+          id?: never
+          job_id?: string
+          source_url?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "extraction_emails_job_id_fkey"
+            columns: ["job_id"]
+            isOneToOne: false
+            referencedRelation: "extraction_jobs"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      extraction_jobs: {
+        Row: {
+          countries: string[]
+          countries_done: number
+          created_at: string
+          finished_at: string | null
+          id: string
+          keyword: string
+          note: string | null
+          owner_key: string
+          place_label: string
+          sites_per_country: number
+          skipped: number
+          status: string
+          updated_at: string
+        }
+        Insert: {
+          countries: string[]
+          countries_done?: number
+          created_at?: string
+          finished_at?: string | null
+          id?: string
+          keyword: string
+          note?: string | null
+          owner_key: string
+          place_label: string
+          sites_per_country?: number
+          skipped?: number
+          status?: string
+          updated_at?: string
+        }
+        Update: {
+          countries?: string[]
+          countries_done?: number
+          created_at?: string
+          finished_at?: string | null
+          id?: string
+          keyword?: string
+          note?: string | null
+          owner_key?: string
+          place_label?: string
+          sites_per_country?: number
+          skipped?: number
+          status?: string
+          updated_at?: string
+        }
+        Relationships: []
+      }
+      extraction_pages: {
+        Row: {
+          claimed_at: string | null
+          country: string
+          depth: number
+          host: string
+          id: number
+          job_id: string
+          status: string
+          url: string
+        }
+        Insert: {
+          claimed_at?: string | null
+          country: string
+          depth?: number
+          host: string
+          id?: never
+          job_id: string
+          status?: string
+          url: string
+        }
+        Update: {
+          claimed_at?: string | null
+          country?: string
+          depth?: number
+          host?: string
+          id?: never
+          job_id?: string
+          status?: string
+          url?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "extraction_pages_job_id_fkey"
+            columns: ["job_id"]
+            isOneToOne: false
+            referencedRelation: "extraction_jobs"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      extraction_worker: {
+        Row: {
+          id: number
+          schedule_id: number | null
+        }
+        Insert: {
+          id?: number
+          schedule_id?: number | null
+        }
+        Update: {
+          id?: number
+          schedule_id?: number | null
+        }
+        Relationships: []
+      }
     }
     Views: {
       [_ in never]: never
     }
     Functions: {
-      [_ in never]: never
+      claim_extraction_pages: {
+        Args: { p_limit: number }
+        Returns: {
+          claimed_at: string | null
+          country: string
+          depth: number
+          host: string
+          id: number
+          job_id: string
+          status: string
+          url: string
+        }[]
+        SetofOptions: {
+          from: "*"
+          to: "extraction_pages"
+          isOneToOne: false
+          isSetofReturn: true
+        }
+      }
+      claim_extraction_search: {
+        Args: never
+        Returns: {
+          country: string
+          job_id: string
+          keyword: string
+          per_country: number
+        }[]
+      }
+      extraction_job_summaries: {
+        Args: { p_owner: string }
+        Returns: {
+          countries_done: number
+          countries_total: number
+          created_at: string
+          emails_found: number
+          id: string
+          keyword: string
+          note: string
+          pages_left: number
+          place_label: string
+          sites_found: number
+          skipped: number
+          status: string
+        }[]
+      }
+      finish_extraction_jobs: { Args: never; Returns: number }
+      record_extraction_page: {
+        Args: {
+          p_blocked: number
+          p_emails: string[]
+          p_links: string[]
+          p_ok: boolean
+          p_page_id: number
+        }
+        Returns: undefined
+      }
+      record_extraction_sites: {
+        Args: {
+          p_country: string
+          p_hosts: string[]
+          p_job: string
+          p_note: string
+          p_urls: string[]
+        }
+        Returns: undefined
+      }
+      set_extraction_worker: { Args: { p_active: boolean }; Returns: undefined }
     }
     Enums: {
       [_ in never]: never

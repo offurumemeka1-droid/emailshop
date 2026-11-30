@@ -1,7 +1,4 @@
-import { isValidEmailSyntax } from "./emails";
-
-export type VerifyStatus = "valid" | "risky" | "invalid" | "unknown";
-export type VerifyResult = { email: string; status: VerifyStatus; reason: string };
+import { isValidEmailSyntax, type VerifyResult } from "./emails";
 
 const DISPOSABLE = new Set([
   "mailinator.com", "guerrillamail.com", "10minutemail.com", "tempmail.com", "temp-mail.org",
@@ -46,37 +43,46 @@ async function checkDomain(domain: string): Promise<DomainState> {
 }
 
 export async function verifyEmailList(emails: string[]): Promise<VerifyResult[]> {
-  const domains = new Map<string, Promise<DomainState>>();
-  return Promise.all(
-    emails.map(async (email): Promise<VerifyResult> => {
-      if (!isValidEmailSyntax(email)) {
-        return { email, status: "invalid", reason: "Not a valid email format" };
-      }
-      const [local = "", domain = ""] = email.toLowerCase().split("@");
-      if (DISPOSABLE.has(domain)) {
-        return { email, status: "risky", reason: "Temporary, throwaway address" };
-      }
-      let state = domains.get(domain);
-      if (!state) {
-        state = checkDomain(domain);
-        domains.set(domain, state);
-      }
-      switch (await state) {
-        case "missing":
-          return { email, status: "invalid", reason: "Domain doesn't exist" };
-        case "no-mail":
-          return { email, status: "invalid", reason: "Domain can't receive email" };
-        case "site-only":
-          return { email, status: "risky", reason: "No mail server listed for this domain" };
-        case "error":
-          return { email, status: "unknown", reason: "Couldn't check right now" };
-        case "mail":
-          return {
-            email,
-            status: "valid",
-            reason: SHARED.has(local) ? "Domain accepts email · shared inbox" : "Domain accepts email",
-          };
+  const domainOf = (email: string) => email.toLowerCase().split("@")[1] ?? "";
+  const todo = [
+    ...new Set(
+      emails.filter(isValidEmailSyntax).map(domainOf).filter((d) => !DISPOSABLE.has(d)),
+    ),
+  ];
+  // A few lookups at a time: the server allows only a handful of outgoing requests at once.
+  const states = new Map<string, DomainState>();
+  await Promise.all(
+    Array.from({ length: Math.min(3, todo.length) }, async () => {
+      for (let domain = todo.pop(); domain; domain = todo.pop()) {
+        states.set(domain, await checkDomain(domain));
       }
     }),
   );
+
+  return emails.map((email): VerifyResult => {
+    if (!isValidEmailSyntax(email)) {
+      return { email, status: "invalid", reason: "Not a valid email format" };
+    }
+    const domain = domainOf(email);
+    const local = email.toLowerCase().split("@")[0] ?? "";
+    if (DISPOSABLE.has(domain)) {
+      return { email, status: "risky", reason: "Temporary, throwaway address" };
+    }
+    switch (states.get(domain) ?? "error") {
+      case "missing":
+        return { email, status: "invalid", reason: "Domain doesn't exist" };
+      case "no-mail":
+        return { email, status: "invalid", reason: "Domain can't receive email" };
+      case "site-only":
+        return { email, status: "risky", reason: "No mail server listed for this domain" };
+      case "error":
+        return { email, status: "unknown", reason: "Couldn't check right now" };
+      case "mail":
+        return {
+          email,
+          status: "valid",
+          reason: SHARED.has(local) ? "Domain accepts email · shared inbox" : "Domain accepts email",
+        };
+    }
+  });
 }

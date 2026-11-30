@@ -14,8 +14,9 @@ function isPublicHost(hostname: string): boolean {
   return !/(^|\.)(localhost|local|internal|lan|home|corp)$/.test(host);
 }
 
-async function fetchHtml(start: string): Promise<{ html: string; finalUrl: string } | null> {
+async function fetchHtml(start: string, timeoutMs: number): Promise<{ html: string; finalUrl: string } | null> {
   let current = start;
+  const signal = AbortSignal.timeout(timeoutMs);
   for (let hop = 0; hop < 4; hop++) {
     const url = new URL(current);
     if ((url.protocol !== "http:" && url.protocol !== "https:") || !isPublicHost(url.hostname)) {
@@ -23,7 +24,7 @@ async function fetchHtml(start: string): Promise<{ html: string; finalUrl: strin
     }
     const res = await fetch(url, {
       redirect: "manual",
-      signal: AbortSignal.timeout(10_000),
+      signal,
       headers: {
         "user-agent": "Mozilla/5.0 (compatible; EmailShopBot/1.0)",
         accept: "text/html,application/xhtml+xml,text/plain;q=0.8",
@@ -75,19 +76,23 @@ function contactLinks(html: string, base: string): string[] {
     } catch {
       // unusable link
     }
-    if (out.size >= 6) break;
+    if (out.size >= 4) break;
   }
   return [...out];
 }
 
-export async function scanPageForEmails(url: string, wantLinks: boolean): Promise<PageScan> {
+export async function scanPageForEmails(
+  url: string,
+  wantLinks: boolean,
+  timeoutMs: number,
+): Promise<PageScan> {
   try {
-    const page = await fetchHtml(url);
+    const page = await fetchHtml(url, timeoutMs);
     if (!page) return { ok: false, emails: [], blocked: 0, links: [] };
     const { emails, blocked } = extractEmails(page.html);
     return {
       ok: true,
-      emails: emails.slice(0, 500),
+      emails: emails.slice(0, 200),
       blocked,
       links: wantLinks ? contactLinks(page.html, page.finalUrl) : [],
     };

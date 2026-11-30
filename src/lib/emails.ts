@@ -71,22 +71,9 @@ export function parseEmailList(text: string): string[] {
   return [...out];
 }
 
-/** Turns pasted lines into unique http(s) links; bare domains get https://. */
-export function parseUrlList(text: string): string[] {
-  const out = new Set<string>();
-  for (const part of text.split(/[\s,;]+/)) {
-    const value = part.trim();
-    if (!value) continue;
-    try {
-      const url = new URL(/^https?:\/\//i.test(value) ? value : `https://${value}`);
-      if (url.hostname.includes(".")) out.add(url.toString());
-    } catch {
-      // not a link; skip it
-    }
-  }
-  return [...out];
-}
-
 export function toCsv(rows: string[][]): string {
   return rows.map((r) => r.map((c) => `"${c.replace(/"/g, '""')}"`).join(",")).join("\n");
 }
+
+export type VerifyStatus = "valid" | "risky" | "invalid" | "unknown";
+export type VerifyResult = { email: string; status: VerifyStatus; reason: string };

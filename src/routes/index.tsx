@@ -1,23 +1,189 @@
+import { useEffect, useRef, useState } from "react";
 import { createFileRoute } from "@tanstack/react-router";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useServerFn } from "@tanstack/react-start";
+import { toast } from "sonner";
+import { PlacePicker } from "@/components/place-picker";
+import { RunCard } from "@/components/run-card";
+import { Button } from "@/components/ui/button";
+import { useOwnerKey } from "@/hooks/use-owner-key";
+import { advanceExtractions, getExtractions, startExtraction } from "@/lib/jobs.functions";
 
-// The home route ships no og:image, so serve-time hosting can inject the
-// project's social preview (explicit og:image or latest screenshot).
+const TITLE = "Email Shop — Find business emails by keyword and country";
+const DESCRIPTION =
+  "Search any keyword in any country or continent and collect business email addresses. Gmail and Outlook addresses are always left out. No sign-up.";
+
 export const Route = createFileRoute("/")({
+  head: () => ({
+    meta: [
+      { title: TITLE },
+      { name: "description", content: DESCRIPTION },
+      { property: "og:title", content: TITLE },
+      { property: "og:description", content: DESCRIPTION },
+      { property: "og:type", content: "website" },
+      { name: "twitter:card", content: "summary" },
+    ],
+  }),
   component: Index,
 });
 
-// IMPORTANT: Replace this placeholder. See ./README.md for routing conventions.
+const PER_COUNTRY = [5, 10, 20] as const;
+
 function Index() {
+  const ownerKey = useOwnerKey();
+  const queryClient = useQueryClient();
+  const fetchRuns = useServerFn(getExtractions);
+  const start = useServerFn(startExtraction);
+  const advance = useServerFn(advanceExtractions);
+  const advanceRef = useRef(advance);
+  advanceRef.current = advance;
+
+  const [keyword, setKeyword] = useState("");
+  const [places, setPlaces] = useState<string[]>([]);
+  const [perCountry, setPerCountry] = useState<(typeof PER_COUNTRY)[number]>(10);
+
+  // Runs belong to this browser's private key, which only exists after the page loads.
+  const runs = useQuery({
+    queryKey: ["runs", ownerKey],
+    queryFn: () => fetchRuns({ data: { ownerKey: ownerKey ?? "" } }),
+    enabled: ownerKey !== null,
+    refetchInterval: (query) =>
+      query.state.data?.some((r) => r.status === "running") ? 4000 : false,
+  });
+  const anyRunning = runs.data?.some((r) => r.status === "running") ?? false;
+
+  // While the page is open, push the runs along faster than the background task does alone.
+  useEffect(() => {
+    if (!ownerKey || !anyRunning) return;
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const tick = async () => {
+      try {
+        await advanceRef.current({ data: { ownerKey } });
+      } catch {
+        // the background task still covers it
+      }
+      if (!cancelled) timer = setTimeout(tick, 1500);
+    };
+    void tick();
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [ownerKey, anyRunning]);
+
+  const startRun = useMutation({
+    mutationFn: () =>
+      start({ data: { ownerKey: ownerKey ?? "", keyword: keyword.trim(), places, perCountry } }),
+    onSuccess: (result) => {
+      if (!result.ok) {
+        toast.error(result.error);
+        return;
+      }
+      toast.success("Run started. It keeps going even if you close this page.");
+      setKeyword("");
+      void queryClient.invalidateQueries({ queryKey: ["runs"] });
+    },
+    onError: () => toast.error("Couldn't start the run. Please try again."),
+  });
+
+  const canStart = ownerKey !== null && keyword.trim().length >= 2 && places.length > 0;
+
   return (
-    <div
-      className="flex min-h-screen items-center justify-center"
-      style={{ backgroundColor: "#fcfbf8" }}
-    >
-      <img
-        data-lovable-blank-page-placeholder="REMOVE_THIS"
-        src="https://cdn.gpteng.co/blank-app-v1.svg"
-        alt="Your app will live here!"
-      />
-    </div>
+    <main className="mx-auto max-w-5xl px-4 py-10">
+      <section className="max-w-3xl">
+        <p className="font-mono text-xs font-semibold uppercase tracking-widest text-brand">Email extractor</p>
+        <h1 className="mt-2 font-display text-4xl leading-[1.05] font-extrabold tracking-tight sm:text-6xl">
+          Business emails, by keyword and country.
+        </h1>
+        <p className="mt-4 text-lg text-muted-foreground">
+          Type what you're looking for, pick where, and Email Shop reads the websites it finds.
+          Gmail and Outlook addresses are never included. No sign-up.
+        </p>
+      </section>
+
+      <form
+        className="mt-8 border-2 border-foreground bg-card p-4 shadow-hard sm:p-6"
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (canStart && !startRun.isPending) startRun.mutate();
+        }}
+      >
+        <div className="grid gap-5 md:grid-cols-2">
+          <div>
+            <label htmlFor="keyword" className="mb-1.5 block text-sm font-semibold">
+              Keyword
+            </label>
+            <input
+              id="keyword"
+              value={keyword}
+              maxLength={80}
+              onChange={(e) => setKeyword(e.target.value)}
+              placeholder="e.g. dental clinic, law firm, coffee roaster"
+              className="h-11 w-full border-2 border-foreground bg-card px-3 text-sm outline-hidden placeholder:text-muted-foreground focus-visible:ring-3 focus-visible:ring-ring"
+            />
+          </div>
+          <div>
+            <label htmlFor="place-input" className="mb-1.5 block text-sm font-semibold">
+              Country or continent
+            </label>
+            <PlacePicker value={places} onChange={setPlaces} />
+          </div>
+        </div>
+
+        <div className="mt-5 flex flex-wrap items-end justify-between gap-4">
+          <fieldset>
+            <legend className="mb-1.5 text-sm font-semibold">Websites to read per country</legend>
+            <div className="flex gap-2">
+              {PER_COUNTRY.map((n) => (
+                <button
+                  key={n}
+                  type="button"
+                  aria-pressed={perCountry === n}
+                  onClick={() => setPerCountry(n)}
+                  className={`h-9 w-12 border-2 border-foreground font-mono text-sm font-semibold ${
+                    perCountry === n ? "bg-foreground text-background" : "bg-card hover:bg-secondary"
+                  }`}
+                >
+                  {n}
+                </button>
+              ))}
+            </div>
+          </fieldset>
+          <Button
+            type="submit"
+            size="lg"
+            disabled={!canStart || startRun.isPending}
+            className="border-2 border-foreground bg-brand text-brand-foreground shadow-hard-sm hover:bg-brand/90"
+          >
+            {startRun.isPending ? "Starting…" : "Start extracting"}
+          </Button>
+        </div>
+      </form>
+
+      <section className="mt-12" aria-labelledby="runs-heading">
+        <h2 id="runs-heading" className="font-display text-2xl font-bold">
+          Your runs
+        </h2>
+        <p className="mt-1 text-sm text-muted-foreground">
+          Saved on this device. Close the page whenever you like and come back for the results.
+        </p>
+        {runs.isError ? (
+          <p className="mt-4 text-sm text-destructive">Couldn't load your runs. Refresh to try again.</p>
+        ) : !runs.data ? (
+          <p className="mt-4 text-sm text-muted-foreground">Loading your runs…</p>
+        ) : runs.data.length === 0 ? (
+          <p className="mt-4 border-2 border-dashed border-border p-6 text-sm text-muted-foreground">
+            No runs yet. Start one above and it will show up here.
+          </p>
+        ) : (
+          <ul className="mt-4 space-y-5">
+            {runs.data.map((run) => (
+              <RunCard key={run.id} run={run} ownerKey={ownerKey ?? ""} />
+            ))}
+          </ul>
+        )}
+      </section>
+    </main>
   );
 }

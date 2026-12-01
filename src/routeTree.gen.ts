@@ -10,11 +10,17 @@
 
 import { Route as rootRouteImport } from './routes/__root'
 import { Route as IndexRouteImport } from './routes/index'
+import { Route as VerifyRouteImport } from './routes/verify'
 import { Route as ApiPublicJobsProcessRouteImport } from './routes/api/public/jobs/process'
 
 const IndexRoute = IndexRouteImport.update({
   id: '/',
   path: '/',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const VerifyRoute = VerifyRouteImport.update({
+  id: '/verify',
+  path: '/verify',
   getParentRoute: () => rootRouteImport,
 } as any)
 const ApiPublicJobsProcessRoute = ApiPublicJobsProcessRouteImport.update({
@@ -25,27 +31,31 @@ const ApiPublicJobsProcessRoute = ApiPublicJobsProcessRouteImport.update({
 
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
+  '/verify': typeof VerifyRoute
   '/api/public/jobs/process': typeof ApiPublicJobsProcessRoute
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
+  '/verify': typeof VerifyRoute
   '/api/public/jobs/process': typeof ApiPublicJobsProcessRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/': typeof IndexRoute
+  '/verify': typeof VerifyRoute
   '/api/public/jobs/process': typeof ApiPublicJobsProcessRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
-  fullPaths: '/' | '/api/public/jobs/process'
+  fullPaths: '/' | '/verify' | '/api/public/jobs/process'
   fileRoutesByTo: FileRoutesByTo
-  to: '/' | '/api/public/jobs/process'
-  id: '__root__' | '/' | '/api/public/jobs/process'
+  to: '/' | '/verify' | '/api/public/jobs/process'
+  id: '__root__' | '/' | '/verify' | '/api/public/jobs/process'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
+  VerifyRoute: typeof VerifyRoute
   ApiPublicJobsProcessRoute: typeof ApiPublicJobsProcessRoute
 }
 
@@ -56,6 +66,13 @@ declare module '@tanstack/react-router' {
       path: '/'
       fullPath: '/'
       preLoaderRoute: typeof IndexRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/verify': {
+      id: '/verify'
+      path: '/verify'
+      fullPath: '/verify'
+      preLoaderRoute: typeof VerifyRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/api/public/jobs/process': {
@@ -70,6 +87,7 @@ declare module '@tanstack/react-router' {
 
 const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
+  VerifyRoute: VerifyRoute,
   ApiPublicJobsProcessRoute: ApiPublicJobsProcessRoute,
 }
 export const routeTree = rootRouteImport

@@ -22,8 +22,30 @@ async function dns(domain: string, type: "MX" | "A"): Promise<DnsAnswer | null> 
       `https://cloudflare-dns.com/dns-query?name=${encodeURIComponent(domain)}&type=${type}`,
       { headers: { accept: "application/dns-json" }, signal: AbortSignal.timeout(6000) },
     );
-    return res.ok ? ((await res.json()) as DnsAnswer) : null;
+    if (res.ok) return (await res.json()) as DnsAnswer;
   } catch {
+    // lookup service unreachable from here; use the built-in resolver below
+  }
+  return builtInDns(domain, type);
+}
+
+/** Backup for places where the lookup service can't be reached. */
+async function builtInDns(domain: string, type: "MX" | "A"): Promise<DnsAnswer | null> {
+  try {
+    const resolver = await import("node:dns/promises");
+    if (type === "MX") {
+      const records = await resolver.resolveMx(domain);
+      return {
+        Status: 0,
+        Answer: records.map((r) => ({ type: 15, data: `${r.priority} ${r.exchange || ""}.` })),
+      };
+    }
+    const records = await resolver.resolve4(domain);
+    return { Status: 0, Answer: records.map((data) => ({ type: 1, data })) };
+  } catch (error) {
+    const code = (error as { code?: string }).code;
+    if (code === "ENOTFOUND") return { Status: 3 };
+    if (code === "ENODATA") return { Status: 0, Answer: [] };
     return null;
   }
 }

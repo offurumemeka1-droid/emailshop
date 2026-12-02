@@ -33,14 +33,26 @@ export function PlacePicker({
   const add = (id: string) => {
     onChange([...value, id]);
     setQuery("");
+    setOpen(false);
   };
+
   const total = expandPlaces(value).length;
 
   return (
     <div
       className="relative"
       onBlur={(e) => {
-        if (!e.currentTarget.contains(e.relatedTarget)) setOpen(false);
+        if (!e.currentTarget.contains(e.relatedTarget)) {
+          // If the user typed an exact match before leaving the field, commit it
+          const exact = options.find(
+            (o) => o.name.toLowerCase() === query.trim().toLowerCase(),
+          );
+          if (exact) {
+            add(exact.id);
+          } else {
+            setOpen(false);
+          }
+        }
       }}
     >
       <div className="flex min-h-11 flex-wrap items-center gap-1.5 border-2 border-foreground bg-card px-2 py-1.5">
@@ -78,7 +90,9 @@ export function PlacePicker({
             const first = options[0];
             if (e.key === "Enter") {
               e.preventDefault();
-              if (open && first) add(first.id);
+              if (first) {
+                add(first.id);
+              }
             } else if (e.key === "Escape") {
               setOpen(false);
             } else if (e.key === "Backspace" && !query && value.length) {

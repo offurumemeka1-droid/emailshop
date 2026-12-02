@@ -3,6 +3,7 @@ import { createMiddleware } from '@tanstack/react-start'
 import { getRequest } from '@tanstack/react-start/server'
 import { createClient } from '@supabase/supabase-js'
 import type { Database } from './types'
+import type { JwtPayload } from '@supabase/supabase-js'
 
 
 
@@ -53,6 +54,45 @@ export const requireSupabaseAuth = createMiddleware({ type: 'function' }).server
       throw new Error('Unauthorized: No request headers available');
     }
 
+    const authFactoryModules = import.meta.glob('/src/integrations/supabase/auth-factory.server.ts');
+    const loadAuthFactory = authFactoryModules['/src/integrations/supabase/auth-factory.server.ts'];
+    if (loadAuthFactory) {
+      const { authenticateRequest } = (await loadAuthFactory()) as {
+        authenticateRequest: (request: Request) => Promise<{
+          userId: string;
+          claims: Record<string, unknown>;
+          accessToken: string;
+        } | null>;
+      };
+      const authenticated = await authenticateRequest(request);
+      if (authenticated) {
+        const supabase = createClient<Database>(
+          SUPABASE_URL!,
+          SUPABASE_PUBLISHABLE_KEY!,
+          {
+            global: {
+              fetch: createSupabaseFetch(SUPABASE_PUBLISHABLE_KEY!),
+              headers: {
+                Authorization: `Bearer ${authenticated.accessToken}`,
+              },
+            },
+            auth: {
+              storage: undefined,
+              persistSession: false,
+              autoRefreshToken: false,
+            },
+          }
+        );
+
+        return next({
+          context: {
+            supabase,
+            userId: authenticated.userId,
+            claims: authenticated.claims as unknown as JwtPayload,
+          },
+        });
+      }
+    }
 
     const authHeader = request.headers.get('authorization');
 

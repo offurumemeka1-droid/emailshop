@@ -45,6 +45,10 @@ function createSupabaseFetch(supabaseUrl: string, supabaseKey: string): typeof f
   };
 }
 
+const lovableAuthModules = import.meta.glob('/src/integrations/lovable-client.ts');
+const lovableAuthPresent = Boolean(lovableAuthModules['/src/integrations/lovable-client.ts']);
+const authFactoryModules = import.meta.glob('/src/integrations/supabase/auth-factory.ts');
+const loadAuthFactory = authFactoryModules['/src/integrations/supabase/auth-factory.ts'];
 
 function createSupabaseClient() {
   // Use import.meta.env for client-side (Vite build-time replacement)
@@ -66,11 +70,22 @@ function createSupabaseClient() {
     global: {
       fetch: createSupabaseFetch(SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY),
     },
-    auth: {
-      storage: brokeredPreviewStorage(),
-      persistSession: true,
-      autoRefreshToken: true,
-    },
+    ...(lovableAuthPresent && loadAuthFactory
+      ? {
+          accessToken: async () => {
+            const factory = (await loadAuthFactory()) as {
+              getCloudAccessToken(): Promise<string | null>;
+            };
+            return factory.getCloudAccessToken();
+          },
+        }
+      : {
+          auth: {
+            storage: brokeredPreviewStorage(),
+            persistSession: true,
+            autoRefreshToken: true,
+          },
+        }),
   });
 }
 

@@ -11,7 +11,7 @@ import { advanceExtractions, getExtractions, startExtraction } from "@/lib/jobs.
 
 const TITLE = "Email Shop — Find business emails by keyword and country";
 const DESCRIPTION =
-  "Search any keyword in any country or continent and collect business email addresses. Gmail and Outlook addresses are always left out. No sign-up.";
+  "Search any keyword in any country or continent and collect business email addresses. Gmail and Outlook addresses are never included. No sign-up.";
 
 export const Route = createFileRoute("/")({
   head: () => ({
@@ -75,7 +75,15 @@ function Index() {
 
   const startRun = useMutation({
     mutationFn: () =>
-      start({ data: { ownerKey: ownerKey ?? "", keyword: keyword.trim(), places, perCountry, autoVerify } }),
+      start({
+        data: {
+          ownerKey: ownerKey ?? "",
+          keyword: keyword.trim(),
+          places,
+          perCountry,
+          autoVerify,
+        },
+      }),
     onSuccess: (result) => {
       if (!result.ok) {
         toast.error(result.error);
@@ -88,7 +96,26 @@ function Index() {
     onError: () => toast.error("Couldn't start the run. Please try again."),
   });
 
-  const canStart = ownerKey !== null && keyword.trim().length >= 2 && places.length > 0;
+  const handleSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!ownerKey) {
+      toast.error("Initializing session. Please try again in a moment.");
+      return;
+    }
+    if (keyword.trim().length < 2) {
+      toast.error("Please enter a keyword with at least 2 characters.");
+      return;
+    }
+    if (places.length === 0) {
+      toast.error("Please select at least one country or continent from the list.");
+      return;
+    }
+    if (!startRun.isPending) {
+      startRun.mutate();
+    }
+  };
+
+  const isFormValid = ownerKey !== null && keyword.trim().length >= 2 && places.length > 0;
 
   return (
     <main className="mx-auto max-w-5xl px-4 py-10">
@@ -105,10 +132,7 @@ function Index() {
 
       <form
         className="mt-8 border-2 border-foreground bg-card p-4 shadow-hard sm:p-6"
-        onSubmit={(e) => {
-          e.preventDefault();
-          if (canStart && !startRun.isPending) startRun.mutate();
-        }}
+        onSubmit={handleSubmit}
       >
         <div className="grid gap-5 md:grid-cols-2">
           <div>
@@ -163,8 +187,10 @@ function Index() {
           <Button
             type="submit"
             size="lg"
-            disabled={!canStart || startRun.isPending}
-            className="border-2 border-foreground bg-brand text-brand-foreground shadow-hard-sm hover:bg-brand/90"
+            disabled={startRun.isPending}
+            className={`border-2 border-foreground bg-brand text-brand-foreground shadow-hard-sm hover:bg-brand/90 ${
+              !isFormValid ? "opacity-75" : ""
+            }`}
           >
             {startRun.isPending ? "Starting…" : "Start extracting"}
           </Button>

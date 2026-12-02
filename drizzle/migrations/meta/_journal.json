@@ -8,6 +8,13 @@
       "when": 1796066495764,
       "tag": "0000_create_extraction_jobs",
       "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "7",
+      "when": 1796203124575,
+      "tag": "0001_auto_verify_extracted_emails",
+      "breakpoints": true
     }
   ]
 }

@@ -16,11 +16,11 @@ const SHARED = new Set([
 type DomainState = "mail" | "site-only" | "no-mail" | "missing" | "error";
 type DnsAnswer = { Status?: number; Answer?: { type: number; data: string }[] };
 
-async function dns(domain: string, type: "MX" | "A"): Promise<DnsAnswer | null> {
+async function dns(domain: string, type: "MX" | "A", timeoutMs: number): Promise<DnsAnswer | null> {
   try {
     const res = await fetch(
       `https://cloudflare-dns.com/dns-query?name=${encodeURIComponent(domain)}&type=${type}`,
-      { headers: { accept: "application/dns-json" }, signal: AbortSignal.timeout(6000) },
+      { headers: { accept: "application/dns-json" }, signal: AbortSignal.timeout(timeoutMs) },
     );
     if (res.ok) return (await res.json()) as DnsAnswer;
   } catch {
@@ -50,8 +50,8 @@ async function builtInDns(domain: string, type: "MX" | "A"): Promise<DnsAnswer |
   }
 }
 
-async function checkDomain(domain: string): Promise<DomainState> {
-  const mx = await dns(domain, "MX");
+async function checkDomain(domain: string, timeoutMs: number): Promise<DomainState> {
+  const mx = await dns(domain, "MX", timeoutMs);
   if (!mx) return "error";
   if (mx.Status === 3) return "missing";
   const records = (mx.Answer ?? []).filter((a) => a.type === 15);
@@ -59,12 +59,12 @@ async function checkDomain(domain: string): Promise<DomainState> {
     // "0 ." is the published way of saying "this domain takes no email".
     return records.every((r) => /^\d+\s+\.$/.test(r.data.trim())) ? "no-mail" : "mail";
   }
-  const a = await dns(domain, "A");
+  const a = await dns(domain, "A", timeoutMs);
   if (!a) return "error";
   return (a.Answer ?? []).some((r) => r.type === 1) ? "site-only" : "no-mail";
 }
 
-export async function verifyEmailList(emails: string[]): Promise<VerifyResult[]> {
+export async function verifyEmailList(emails: string[], timeoutMs = 6000): Promise<VerifyResult[]> {
   const domainOf = (email: string) => email.toLowerCase().split("@")[1] ?? "";
   const todo = [
     ...new Set(
@@ -76,7 +76,7 @@ export async function verifyEmailList(emails: string[]): Promise<VerifyResult[]>
   await Promise.all(
     Array.from({ length: Math.min(3, todo.length) }, async () => {
       for (let domain = todo.pop(); domain; domain = todo.pop()) {
-        states.set(domain, await checkDomain(domain));
+        states.set(domain, await checkDomain(domain, timeoutMs));
       }
     }),
   );

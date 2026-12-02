@@ -20,6 +20,7 @@ export const startExtraction = createServerFn({ method: "POST" })
         keyword: z.string().trim().min(2).max(80),
         places: z.array(z.string().min(2).max(20)).min(1).max(260),
         perCountry: z.union([z.literal(5), z.literal(10), z.literal(20)]),
+        autoVerify: z.boolean(),
       })
       .parse(d),
   )

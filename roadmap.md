@@ -2,5 +2,7 @@
 
 - [x] Extractor: search by keyword + country (all countries) or continent, never returning Gmail/Outlook addresses
 - [x] Email verifier page
-- [ ] Extraction keeps running after the site is closed; results wait on return (no sign-up)
-- [ ] Check both tools in the running app
+- [ ] Extraction keeps running after the site is closed; results wait on return (no sign-up) — built, still to confirm on the published site
+- [x] Check both tools in the running app
+- [x] Verify emails automatically during extraction; emails stay on the page; completed run removed after CSV download
+- [x] Search through the owner's own Firecrawl connection

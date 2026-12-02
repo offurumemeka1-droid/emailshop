@@ -28,3 +28,8 @@ use the editor.
   own key and store it in Secrets.
 - **Secrets.** Lovable manages them. Do not put secret values in the repo.
 <!-- LOVABLE:END -->
+
+## Project rules
+- Web search reads its connection key from the env var named in `SEARCH_KEY_ENV` (src/lib/jobs.server.ts), the owner's own Firecrawl connection, called through the connector gateway. Why: searches must not draw on workspace credits.
+- Emails are verified when a scanned page is recorded (`runPages` → `record_extraction_page` with statuses/reasons), never in a later pass. Why: lists and CSVs are labelled the moment they appear.
+- Download/removal rules for runs live in src/lib/runs.ts (client-safe, tested in src/test/runs.test.ts). Why: one place decides what a download contains and when a run is deleted.

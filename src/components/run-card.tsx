@@ -4,8 +4,8 @@ import { useServerFn } from "@tanstack/react-start";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { downloadText } from "@/lib/download";
-import { toCsv } from "@/lib/emails";
 import { deleteExtraction, getExtractionEmails, stopExtraction } from "@/lib/jobs.functions";
+import { removesRunAfterDownload, runCsv, statusLabel } from "@/lib/runs";
 
 export type Run = {
   id: string;
@@ -20,6 +20,16 @@ export type Run = {
   emailsFound: number;
   skipped: number;
   note: string | null;
+  autoVerify: boolean;
+  validCount: number;
+  riskyCount: number;
+  invalidCount: number;
+};
+
+const CHECK_BADGE: Record<string, string> = {
+  valid: "bg-success text-background",
+  risky: "bg-secondary text-foreground",
+  invalid: "bg-destructive text-background",
 };
 
 const STATUS: Record<string, { label: string; className: string }> = {
@@ -31,7 +41,8 @@ const STATUS: Record<string, { label: string; className: string }> = {
 const PREVIEW_ROWS = 200;
 
 export function RunCard({ run, ownerKey }: { run: Run; ownerKey: string }) {
-  const [open, setOpen] = useState(false);
+  // Found emails stay on the page until they are downloaded.
+  const [open, setOpen] = useState(true);
   const queryClient = useQueryClient();
   const fetchEmails = useServerFn(getExtractionEmails);
   const stop = useServerFn(stopExtraction);
@@ -42,7 +53,7 @@ export function RunCard({ run, ownerKey }: { run: Run; ownerKey: string }) {
   const emails = useQuery({
     queryKey: ["run-emails", run.id, run.emailsFound],
     queryFn: () => fetchEmails(input),
-    enabled: open,
+    enabled: open && run.emailsFound > 0,
     placeholderData: (previous) => previous,
   });
   const stopRun = useMutation({ mutationFn: () => stop(input), onSuccess: refresh });
@@ -51,10 +62,18 @@ export function RunCard({ run, ownerKey }: { run: Run; ownerKey: string }) {
     mutationFn: async (kind: "csv" | "copy") => {
       const rows = await fetchEmails(input);
       if (kind === "csv") {
+        if (rows.length === 0) throw new Error("Nothing to download");
         downloadText(
           `email-shop-${run.keyword.replace(/[^a-z0-9]+/gi, "-").toLowerCase()}.csv`,
-          toCsv([["Email", "Country", "Found on"], ...rows.map((r) => [r.email, r.country, r.source])]),
+          runCsv(rows),
         );
+        if (removesRunAfterDownload(run.status)) {
+          await remove(input);
+          await refresh();
+          toast.success(`Downloaded ${rows.length} emails. The run was removed from this page.`);
+        } else {
+          toast.success(`Downloaded ${rows.length} emails so far. The run is still going.`);
+        }
       } else {
         await navigator.clipboard.writeText(rows.map((r) => r.email).join("\n"));
         toast.success(`Copied ${rows.length} emails`);
@@ -92,6 +111,13 @@ export function RunCard({ run, ownerKey }: { run: Run; ownerKey: string }) {
           <Stat label="Websites found" value={run.sitesFound} />
           <Stat label="Gmail / Outlook left out" value={run.skipped} />
         </dl>
+        {run.autoVerify && run.emailsFound > 0 && (
+          <dl className="mt-3 grid grid-cols-3 gap-3 border-t border-border pt-3" data-testid="check-counts">
+            <Stat label="Valid" value={run.validCount} />
+            <Stat label="Risky" value={run.riskyCount} />
+            <Stat label="Invalid" value={run.invalidCount} />
+          </dl>
+        )}
 
         {run.status === "running" && (
           <p className="mt-3 text-sm text-muted-foreground">
@@ -121,9 +147,14 @@ export function RunCard({ run, ownerKey }: { run: Run; ownerKey: string }) {
             </Button>
           )}
         </div>
+        {run.status !== "running" && run.emailsFound > 0 && (
+          <p className="mt-2 text-xs text-muted-foreground">
+            Downloading the CSV removes this run from the page.
+          </p>
+        )}
       </div>
 
-      {open && (
+      {open && run.emailsFound > 0 && (
         <div className="border-t-2 border-foreground">
           {emails.isPending ? (
             <p className="p-4 text-sm text-muted-foreground">Loading emails…</p>
@@ -133,6 +164,7 @@ export function RunCard({ run, ownerKey }: { run: Run; ownerKey: string }) {
                 <thead className="sticky top-0 bg-secondary font-mono text-xs uppercase">
                   <tr>
                     <th className="px-4 py-2">Email</th>
+                    <th className="px-4 py-2">Check</th>
                     <th className="px-4 py-2">Country</th>
                     <th className="hidden px-4 py-2 sm:table-cell">Found on</th>
                   </tr>
@@ -141,6 +173,17 @@ export function RunCard({ run, ownerKey }: { run: Run; ownerKey: string }) {
                   {rows.slice(0, PREVIEW_ROWS).map((r) => (
                     <tr key={`${r.email}-${r.country}`} className="border-t border-border">
                       <td className="px-4 py-1.5 font-mono text-[13px] break-all">{r.email}</td>
+                      <td className="px-4 py-1.5">
+                        <span
+                          title={r.reason}
+                          className={`border border-foreground px-1.5 py-0.5 font-mono text-[11px] font-semibold uppercase whitespace-nowrap ${CHECK_BADGE[r.status] ?? "bg-card text-muted-foreground"}`}
+                        >
+                          {statusLabel(r.status)}
+                        </span>
+                        {r.reason && (
+                          <span className="mt-0.5 block text-xs text-muted-foreground">{r.reason}</span>
+                        )}
+                      </td>
                       <td className="px-4 py-1.5">{r.country}</td>
                       <td className="hidden max-w-xs truncate px-4 py-1.5 text-muted-foreground sm:table-cell">
                         {r.source}

@@ -41,6 +41,7 @@ function Index() {
   const [keyword, setKeyword] = useState("");
   const [places, setPlaces] = useState<string[]>([]);
   const [perCountry, setPerCountry] = useState<(typeof PER_COUNTRY)[number]>(10);
+  const [autoVerify, setAutoVerify] = useState(true);
 
   // Runs belong to this browser's private key, which only exists after the page loads.
   const runs = useQuery({
@@ -74,7 +75,7 @@ function Index() {
 
   const startRun = useMutation({
     mutationFn: () =>
-      start({ data: { ownerKey: ownerKey ?? "", keyword: keyword.trim(), places, perCountry } }),
+      start({ data: { ownerKey: ownerKey ?? "", keyword: keyword.trim(), places, perCountry, autoVerify } }),
     onSuccess: (result) => {
       if (!result.ok) {
         toast.error(result.error);
@@ -150,6 +151,15 @@ function Index() {
               ))}
             </div>
           </fieldset>
+          <label className="flex min-h-9 cursor-pointer items-center gap-2 text-sm font-semibold">
+            <input
+              type="checkbox"
+              checked={autoVerify}
+              onChange={(e) => setAutoVerify(e.target.checked)}
+              className="size-5 shrink-0 accent-foreground"
+            />
+            Automatically verify emails as they are found
+          </label>
           <Button
             type="submit"
             size="lg"

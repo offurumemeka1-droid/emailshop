@@ -1,8 +1,12 @@
 import { supabaseAdmin } from "@/integrations/supabase/client.server";
 import { scanPageForEmails } from "./extract.server";
 import { countryName, expandPlaces, placeLabel } from "./places";
+import type { RunEmail } from "./runs";
+import { verifyEmailList } from "./verify.server";
 
 const FIRECRAWL = "https://connector-gateway.lovable.dev/firecrawl/v2";
+// The owner's own web-search connection, so searches don't draw on workspace credits.
+const SEARCH_KEY_ENV = "FIRECRAWL_API_KEY_1";
 const MAX_RUNNING_PER_VISITOR = 3;
 
 // Big platforms never list a business's own contact address, so don't spend scans on them.
@@ -13,7 +17,7 @@ class SearchCreditError extends Error {}
 
 async function searchSites(keyword: string, country: string, limit: number) {
   const lovableKey = process.env["LOVABLE_API_KEY"];
-  const connectionKey = process.env["FIRECRAWL_API_KEY"];
+  const connectionKey = process.env[SEARCH_KEY_ENV];
   if (!lovableKey || !connectionKey) throw new Error("Web search is not connected");
 
   const call = (withCountry: boolean) =>
@@ -99,15 +103,28 @@ async function runSearch(): Promise<boolean> {
 async function runPages(batch: number, pageTimeoutMs: number): Promise<boolean> {
   const { data: pages } = await supabaseAdmin.rpc("claim_extraction_pages", { p_limit: batch });
   if (!pages || pages.length === 0) return false;
+  const { data: jobs } = await supabaseAdmin
+    .from("extraction_jobs")
+    .select("id, auto_verify")
+    .in("id", [...new Set(pages.map((p) => p.job_id))]);
+  const verifyJobs = new Set((jobs ?? []).filter((j) => j.auto_verify).map((j) => j.id));
+
   await Promise.all(
     pages.map(async (page) => {
       const scan = await scanPageForEmails(page.url, page.depth === 0, pageTimeoutMs);
+      // Check each address as it is found, so the run's list is already labelled.
+      const checks =
+        verifyJobs.has(page.job_id) && scan.emails.length > 0
+          ? await verifyEmailList(scan.emails, pageTimeoutMs).catch(() => [])
+          : [];
       await supabaseAdmin.rpc("record_extraction_page", {
         p_page_id: page.id,
         p_ok: scan.ok,
         p_emails: scan.emails,
         p_blocked: scan.blocked,
         p_links: scan.links,
+        p_statuses: scan.emails.map((_, i) => checks[i]?.status ?? "unknown"),
+        p_reasons: scan.emails.map((_, i) => checks[i]?.reason ?? ""),
       });
     }),
   );
@@ -141,6 +158,7 @@ export async function createJob(input: {
   keyword: string;
   places: string[];
   perCountry: number;
+  autoVerify: boolean;
 }): Promise<{ ok: true; id: string } | { ok: false; error: string }> {
   const countries = expandPlaces(input.places);
   if (countries.length === 0) return { ok: false, error: "Pick at least one country or continent." };
@@ -162,6 +180,7 @@ export async function createJob(input: {
       place_label: placeLabel(input.places),
       countries,
       sites_per_country: input.perCountry,
+      auto_verify: input.autoVerify,
     })
     .select("id")
     .single();
@@ -190,6 +209,10 @@ export async function listJobs(ownerKey: string) {
     emailsFound: Number(j.emails_found),
     skipped: j.skipped,
     note: j.note,
+    autoVerify: j.auto_verify,
+    validCount: Number(j.valid_count),
+    riskyCount: Number(j.risky_count),
+    invalidCount: Number(j.invalid_count),
   }));
 }
 
@@ -202,16 +225,22 @@ export async function listJobEmails(ownerKey: string, jobId: string) {
     .maybeSingle();
   if (!job) return [];
 
-  const rows: { email: string; source: string; country: string }[] = [];
+  const rows: RunEmail[] = [];
   for (let from = 0; from < 10_000; from += 1000) {
     const { data } = await supabaseAdmin
       .from("extraction_emails")
-      .select("email, source_url, country")
+      .select("email, source_url, country, status, reason")
       .eq("job_id", jobId)
       .order("id")
       .range(from, from + 999);
     for (const r of data ?? []) {
-      rows.push({ email: r.email, source: r.source_url, country: countryName(r.country) });
+      rows.push({
+        email: r.email,
+        status: r.status,
+        reason: r.reason,
+        country: countryName(r.country),
+        source: r.source_url,
+      });
     }
     if (!data || data.length < 1000) break;
   }

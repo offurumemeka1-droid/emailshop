@@ -21,15 +21,20 @@ export type Database = {
           email: string
           id: number
           job_id: string
+          reason: string
           source_url: string
+          status: string
         }
+        ComputedFields: never
         Insert: {
           country: string
           created_at?: string
           email: string
           id?: never
           job_id: string
+          reason?: string
           source_url: string
+          status?: string
         }
         Update: {
           country?: string
@@ -37,7 +42,9 @@ export type Database = {
           email?: string
           id?: never
           job_id?: string
+          reason?: string
           source_url?: string
+          status?: string
         }
         Relationships: [
           {
@@ -51,6 +58,7 @@ export type Database = {
       }
       extraction_jobs: {
         Row: {
+          auto_verify: boolean
           countries: string[]
           countries_done: number
           created_at: string
@@ -65,7 +73,9 @@ export type Database = {
           status: string
           updated_at: string
         }
+        ComputedFields: never
         Insert: {
+          auto_verify?: boolean
           countries: string[]
           countries_done?: number
           created_at?: string
@@ -81,6 +91,7 @@ export type Database = {
           updated_at?: string
         }
         Update: {
+          auto_verify?: boolean
           countries?: string[]
           countries_done?: number
           created_at?: string
@@ -108,6 +119,7 @@ export type Database = {
           status: string
           url: string
         }
+        ComputedFields: never
         Insert: {
           claimed_at?: string | null
           country: string
@@ -143,6 +155,7 @@ export type Database = {
           id: number
           schedule_id: number | null
         }
+        ComputedFields: never
         Insert: {
           id?: number
           schedule_id?: number | null
@@ -178,7 +191,7 @@ export type Database = {
         }
       }
       claim_extraction_search: {
-        Args: never
+        Args: Record<PropertyKey, never>
         Returns: {
           country: string
           job_id: string
@@ -189,21 +202,28 @@ export type Database = {
       extraction_job_summaries: {
         Args: { p_owner: string }
         Returns: {
+          auto_verify: boolean
           countries_done: number
           countries_total: number
           created_at: string
           emails_found: number
           id: string
+          invalid_count: number
           keyword: string
           note: string
           pages_left: number
           place_label: string
+          risky_count: number
           sites_found: number
           skipped: number
           status: string
+          valid_count: number
         }[]
       }
-      finish_extraction_jobs: { Args: never; Returns: number }
+      finish_extraction_jobs: {
+        Args: Record<PropertyKey, never>
+        Returns: number
+      }
       record_extraction_page: {
         Args: {
           p_blocked: number
@@ -211,6 +231,8 @@ export type Database = {
           p_links: string[]
           p_ok: boolean
           p_page_id: number
+          p_reasons: string[]
+          p_statuses: string[]
         }
         Returns: undefined
       }

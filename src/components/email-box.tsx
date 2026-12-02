@@ -6,7 +6,7 @@ import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { downloadText } from "@/lib/download";
 import { deleteExtraction, getAllExtractedEmails, stopExtraction } from "@/lib/jobs.functions";
-import { runCsv, runsRemovedAfterDownload, statusLabel } from "@/lib/runs";
+import { runCsv, runsRemovedAfterDownload } from "@/lib/runs";
 import { addToVerifierList } from "@/lib/verifier-list";
 
 export type Run = {
@@ -28,21 +28,13 @@ export type Run = {
   invalidCount: number;
 };
 
-const CHECK_BADGE: Record<string, string> = {
-  valid: "bg-success text-background",
-  risky: "bg-secondary text-foreground",
-  invalid: "bg-destructive text-background",
-};
-
 const STATUS: Record<string, { label: string; className: string }> = {
   running: { label: "Running", className: "bg-brand text-brand-foreground" },
   done: { label: "Finished", className: "bg-success text-background" },
   stopped: { label: "Stopped", className: "bg-secondary text-foreground" },
 };
 
-const PREVIEW_ROWS = 500;
-
-/** One box for everything: every search adds its emails to the same list. */
+/** One box for everything: search stats and controls live here, while the email list is viewed on the Verifier page. */
 export function EmailBox({ runs, ownerKey }: { runs: Run[]; ownerKey: string }) {
   const queryClient = useQueryClient();
   const fetchEmails = useServerFn(getAllExtractedEmails);
@@ -64,22 +56,25 @@ export function EmailBox({ runs, ownerKey }: { runs: Run[]; ownerKey: string }) 
   const rows = found > 0 ? (emails.data ?? []) : [];
   const count = (status: string) => rows.filter((r) => r.status === status).length;
 
-  // Everything that lands here also joins the verifier's list.
+  // All extracted emails join the verifier's list automatically
   useEffect(() => {
-    if (emails.data && emails.data.length > 0) addToVerifierList(emails.data.map((r) => r.email));
+    if (emails.data && emails.data.length > 0) {
+      addToVerifierList(emails.data.map((r) => r.email));
+    }
   }, [emails.data]);
 
   const stopRun = useMutation({
     mutationFn: (jobId: string) => stop({ data: { ownerKey, jobId } }),
     onSuccess: refresh,
   });
+
   const removeRun = useMutation({
     mutationFn: (jobId: string) => remove({ data: { ownerKey, jobId } }),
     onSuccess: refresh,
   });
+
   const exportAll = useMutation({
     mutationFn: async (kind: "csv" | "copy") => {
-      // Decide which searches go before fetching, so nothing found later is lost.
       const finished = runsRemovedAfterDownload(runs);
       const all = await fetchEmails({ data: { ownerKey } });
       if (all.length === 0) throw new Error("Nothing to download");
@@ -134,7 +129,9 @@ export function EmailBox({ runs, ownerKey }: { runs: Run[]; ownerKey: string }) 
                     </p>
                   </div>
                   <div className="flex shrink-0 items-center gap-2">
-                    <span className={`border border-foreground px-2 py-0.5 font-mono text-[11px] font-semibold uppercase ${status.className}`}>
+                    <span
+                      className={`border border-foreground px-2 py-0.5 font-mono text-[11px] font-semibold uppercase ${status.className}`}
+                    >
                       {status.label}
                     </span>
                     {run.status === "running" ? (
@@ -176,52 +173,6 @@ export function EmailBox({ runs, ownerKey }: { runs: Run[]; ownerKey: string }) 
           searches from this box.
         </p>
       </div>
-
-      {found > 0 && (
-        <div className="border-t-2 border-foreground">
-          {!emails.data ? (
-            <p className="p-4 text-sm text-muted-foreground">Loading emails…</p>
-          ) : (
-            <div className="max-h-[32rem] overflow-auto">
-              <table className="w-full text-left text-sm">
-                <thead className="sticky top-0 bg-secondary font-mono text-xs uppercase">
-                  <tr>
-                    <th className="px-4 py-2">Email</th>
-                    <th className="px-4 py-2">Check</th>
-                    <th className="px-4 py-2">Country</th>
-                    <th className="hidden px-4 py-2 sm:table-cell">Found on</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {rows.slice(0, PREVIEW_ROWS).map((r) => (
-                    <tr key={r.email} className="border-t border-border">
-                      <td className="px-4 py-1.5 font-mono text-[13px] break-all">{r.email}</td>
-                      <td className="px-4 py-1.5">
-                        <span
-                          title={r.reason}
-                          className={`border border-foreground px-1.5 py-0.5 font-mono text-[11px] font-semibold uppercase whitespace-nowrap ${CHECK_BADGE[r.status] ?? "bg-card text-muted-foreground"}`}
-                        >
-                          {statusLabel(r.status)}
-                        </span>
-                        {r.reason && <span className="mt-0.5 block text-xs text-muted-foreground">{r.reason}</span>}
-                      </td>
-                      <td className="px-4 py-1.5">{r.country}</td>
-                      <td className="hidden max-w-xs truncate px-4 py-1.5 text-muted-foreground sm:table-cell">
-                        {r.source}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-              {rows.length > PREVIEW_ROWS && (
-                <p className="p-3 text-xs text-muted-foreground">
-                  Showing the first {PREVIEW_ROWS} of {rows.length}. Download the CSV for all of them.
-                </p>
-              )}
-            </div>
-          )}
-        </div>
-      )}
     </div>
   );
 }

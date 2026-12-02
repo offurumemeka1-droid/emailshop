@@ -27,7 +27,7 @@ export const Route = createFileRoute("/")({
   component: Index,
 });
 
-const PER_COUNTRY = [5, 10, 20] as const;
+const PER_COUNTRY = [10, 25, 50, 100] as const;
 
 function Index() {
   const ownerKey = useOwnerKey();
@@ -40,7 +40,7 @@ function Index() {
 
   const [keyword, setKeyword] = useState("");
   const [places, setPlaces] = useState<string[]>([]);
-  const [perCountry, setPerCountry] = useState<(typeof PER_COUNTRY)[number]>(10);
+  const [perCountry, setPerCountry] = useState<(typeof PER_COUNTRY)[number]>(100);
   const [autoVerify, setAutoVerify] = useState(true);
 
   // Runs belong to this browser's private key, which only exists after the page loads.
@@ -142,7 +142,7 @@ function Index() {
                   type="button"
                   aria-pressed={perCountry === n}
                   onClick={() => setPerCountry(n)}
-                  className={`h-9 w-12 border-2 border-foreground font-mono text-sm font-semibold ${
+                  className={`h-9 min-w-12 px-2 border-2 border-foreground font-mono text-sm font-semibold ${
                     perCountry === n ? "bg-foreground text-background" : "bg-card hover:bg-secondary"
                   }`}
                 >

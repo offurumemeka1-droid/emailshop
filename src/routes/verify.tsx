@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { createFileRoute } from "@tanstack/react-router";
 import { useMutation } from "@tanstack/react-query";
 import { useServerFn } from "@tanstack/react-start";
@@ -6,6 +6,15 @@ import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { downloadText } from "@/lib/download";
 import { parseEmailList, toCsv, type VerifyResult, type VerifyStatus } from "@/lib/emails";
+import { useOwnerKey } from "@/hooks/use-owner-key";
+import { getAllExtractedEmails } from "@/lib/jobs.functions";
+import {
+  addToListText,
+  emailsToCheck,
+  readVerifierText,
+  VERIFIER_LIMIT,
+  writeVerifierText,
+} from "@/lib/verifier-list";
 import { verifyEmails } from "@/lib/verify.functions";
 
 const TITLE = "Email verifier — Email Shop";
@@ -26,8 +35,10 @@ export const Route = createFileRoute("/verify")({
   component: Verify,
 });
 
-const MAX_EMAILS = 500;
+const MAX_EMAILS = VERIFIER_LIMIT;
 const BATCH = 25;
+const PARALLEL = 4;
+const SHOWN_ROWS = 1000;
 
 const STATUS: Record<VerifyStatus, { label: string; className: string }> = {
   valid: { label: "Valid", className: "bg-success text-background" },
@@ -43,17 +54,58 @@ function Verify() {
   const [results, setResults] = useState<VerifyResult[]>([]);
   const [total, setTotal] = useState(0);
 
+  const ownerKey = useOwnerKey();
+  const fetchExtracted = useServerFn(getAllExtractedEmails);
+  const [loaded, setLoaded] = useState(false);
+
+  // The list is kept on this device, and extracted emails join it automatically.
+  useEffect(() => {
+    setText(readVerifierText());
+    setLoaded(true);
+  }, []);
+  useEffect(() => {
+    if (!ownerKey) return;
+    let cancelled = false;
+    fetchExtracted({ data: { ownerKey } })
+      .then((rows) => {
+        if (!cancelled && rows.length > 0)
+          setText((prev) =>
+            addToListText(
+              prev,
+              rows.map((r) => r.email),
+            ),
+          );
+      })
+      .catch(() => {
+        // the list saved on this device still shows
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [ownerKey, fetchExtracted]);
+  useEffect(() => {
+    if (loaded) writeVerifierText(text);
+  }, [loaded, text]);
+
   const list = parseEmailList(text);
 
   const run = useMutation({
     mutationFn: async () => {
-      const emails = list.slice(0, MAX_EMAILS);
+      const emails = emailsToCheck(text);
       setResults([]);
       setTotal(emails.length);
-      for (let i = 0; i < emails.length; i += BATCH) {
-        const batch = await verify({ data: { emails: emails.slice(i, i + BATCH) } });
-        setResults((prev) => [...prev, ...batch]);
-      }
+      // A few batches at a time so a long list doesn't take all day.
+      let next = 0;
+      await Promise.all(
+        Array.from({ length: PARALLEL }, async () => {
+          while (next < emails.length) {
+            const start = next;
+            next += BATCH;
+            const batch = await verify({ data: { emails: emails.slice(start, start + BATCH) } });
+            setResults((prev) => [...prev, ...batch]);
+          }
+        }),
+      );
     },
     onError: () => toast.error("Checking stopped partway. Please try again."),
   });
@@ -63,7 +115,9 @@ function Verify() {
   return (
     <main className="mx-auto max-w-5xl px-4 py-10">
       <section className="max-w-3xl">
-        <p className="font-mono text-xs font-semibold uppercase tracking-widest text-brand">Email verifier</p>
+        <p className="font-mono text-xs font-semibold uppercase tracking-widest text-brand">
+          Email verifier
+        </p>
         <h1 className="mt-2 font-display text-4xl leading-[1.05] font-extrabold tracking-tight sm:text-6xl">
           Check a list before you send.
         </h1>
@@ -94,19 +148,32 @@ function Verify() {
         <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
           <p className="text-sm text-muted-foreground">
             {list.length === 0
-              ? `One per line, or separated by commas. Up to ${MAX_EMAILS} at a time.`
+              ? `One per line, or separated by commas. Up to ${MAX_EMAILS.toLocaleString("en-US")} at a time. Extracted emails are added here automatically.`
               : list.length > MAX_EMAILS
-                ? `${list.length} addresses pasted — only the first ${MAX_EMAILS} will be checked.`
+                ? `${list.length} addresses pasted — only the first ${MAX_EMAILS.toLocaleString("en-US")} will be checked.`
                 : `${list.length} ${list.length === 1 ? "address" : "addresses"} ready.`}
           </p>
-          <Button
-            type="submit"
-            size="lg"
-            disabled={list.length === 0 || run.isPending}
-            className="border-2 border-foreground bg-brand text-brand-foreground shadow-hard-sm hover:bg-brand/90"
-          >
-            {run.isPending ? `Checking ${results.length} / ${total}…` : "Verify emails"}
-          </Button>
+          <div className="flex flex-wrap gap-2">
+            {list.length > 0 && (
+              <Button
+                type="button"
+                size="lg"
+                variant="outline"
+                disabled={run.isPending}
+                onClick={() => setText("")}
+              >
+                Clear list
+              </Button>
+            )}
+            <Button
+              type="submit"
+              size="lg"
+              disabled={list.length === 0 || run.isPending}
+              className="border-2 border-foreground bg-brand text-brand-foreground shadow-hard-sm hover:bg-brand/90"
+            >
+              {run.isPending ? `Checking ${results.length} / ${total}…` : "Verify emails"}
+            </Button>
+          </div>
         </div>
       </form>
 
@@ -123,7 +190,10 @@ function Verify() {
               onClick={() =>
                 downloadText(
                   "email-shop-valid.csv",
-                  toCsv([["Email"], ...results.filter((r) => r.status === "valid").map((r) => [r.email])]),
+                  toCsv([
+                    ["Email"],
+                    ...results.filter((r) => r.status === "valid").map((r) => [r.email]),
+                  ]),
                 )
               }
             >
@@ -133,7 +203,9 @@ function Verify() {
           <dl className="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-4">
             {ORDER.map((status) => (
               <div key={status} className="border-2 border-foreground bg-card p-3">
-                <dt className="font-mono text-[11px] uppercase text-muted-foreground">{STATUS[status].label}</dt>
+                <dt className="font-mono text-[11px] uppercase text-muted-foreground">
+                  {STATUS[status].label}
+                </dt>
                 <dd className="font-display text-3xl font-bold">{counts(status)}</dd>
               </div>
             ))}
@@ -148,11 +220,13 @@ function Verify() {
                 </tr>
               </thead>
               <tbody>
-                {results.map((r) => (
+                {results.slice(0, SHOWN_ROWS).map((r) => (
                   <tr key={r.email} className="border-t border-border">
                     <td className="px-4 py-2 font-mono text-[13px] break-all">{r.email}</td>
                     <td className="px-4 py-2">
-                      <span className={`border border-foreground px-2 py-0.5 font-mono text-xs font-semibold uppercase ${STATUS[r.status].className}`}>
+                      <span
+                        className={`border border-foreground px-2 py-0.5 font-mono text-xs font-semibold uppercase ${STATUS[r.status].className}`}
+                      >
                         {STATUS[r.status].label}
                       </span>
                     </td>
@@ -161,6 +235,13 @@ function Verify() {
                 ))}
               </tbody>
             </table>
+            {results.length > SHOWN_ROWS && (
+              <p className="p-3 text-xs text-muted-foreground">
+                Showing the first {SHOWN_ROWS.toLocaleString("en-US")} of{" "}
+                {results.length.toLocaleString("en-US")} results. The counts and the download cover
+                all of them.
+              </p>
+            )}
           </div>
         </section>
       )}

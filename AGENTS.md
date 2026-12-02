@@ -33,3 +33,5 @@ use the editor.
 - Web search reads its connection key from the env var named in `SEARCH_KEY_ENV` (src/lib/jobs.server.ts), the owner's own Firecrawl connection, called through the connector gateway. Why: searches must not draw on workspace credits.
 - Emails are verified when a scanned page is recorded (`runPages` → `record_extraction_page` with statuses/reasons), never in a later pass. Why: lists and CSVs are labelled the moment they appear.
 - Download/removal rules for runs live in src/lib/runs.ts (client-safe, tested in src/test/runs.test.ts). Why: one place decides what a download contains and when a run is deleted.
+- The Extractor shows one box (src/components/email-box.tsx) fed by every search of the visitor; merging and which searches a download removes are decided in src/lib/runs.ts. Why: all extracted emails live in one list.
+- The verifier's limit and how extracted emails join its list live in src/lib/verifier-list.ts (list kept in the browser; tested in src/test/runs.test.ts). Why: one place sets the limit and the auto-add rule.

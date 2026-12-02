@@ -1,7 +1,7 @@
 import { supabaseAdmin } from "@/integrations/supabase/client.server";
 import { scanPageForEmails } from "./extract.server";
 import { countryName, expandPlaces, placeLabel } from "./places";
-import type { RunEmail } from "./runs";
+import { mergeRunEmails, type RunEmail } from "./runs";
 import { verifyEmailList } from "./verify.server";
 
 const FIRECRAWL = "https://connector-gateway.lovable.dev/firecrawl/v2";
@@ -245,6 +245,37 @@ export async function listJobEmails(ownerKey: string, jobId: string) {
     if (!data || data.length < 1000) break;
   }
   return rows;
+}
+
+/** Every email this visitor's searches have found, oldest first. */
+export async function listOwnerEmails(ownerKey: string) {
+  const { data: jobs } = await supabaseAdmin
+    .from("extraction_jobs")
+    .select("id")
+    .eq("owner_key", ownerKey);
+  const ids = (jobs ?? []).map((j) => j.id);
+  if (ids.length === 0) return [];
+
+  const rows: RunEmail[] = [];
+  for (let from = 0; from < 20_000; from += 1000) {
+    const { data } = await supabaseAdmin
+      .from("extraction_emails")
+      .select("email, source_url, country, status, reason")
+      .in("job_id", ids)
+      .order("id")
+      .range(from, from + 999);
+    for (const r of data ?? []) {
+      rows.push({
+        email: r.email,
+        status: r.status,
+        reason: r.reason,
+        country: countryName(r.country),
+        source: r.source_url,
+      });
+    }
+    if (!data || data.length < 1000) break;
+  }
+  return mergeRunEmails(rows);
 }
 
 export async function stopJob(ownerKey: string, jobId: string) {

@@ -5,6 +5,7 @@ import {
   createJob,
   deleteJob,
   listJobEmails,
+  listOwnerEmails,
   listJobs,
   stopJob,
 } from "./jobs.server";
@@ -33,6 +34,10 @@ export const getExtractions = createServerFn({ method: "POST" })
 export const getExtractionEmails = createServerFn({ method: "POST" })
   .inputValidator((d) => ownerAndJob.parse(d))
   .handler(async ({ data }) => listJobEmails(data.ownerKey, data.jobId));
+
+export const getAllExtractedEmails = createServerFn({ method: "POST" })
+  .inputValidator((d) => owner.parse(d))
+  .handler(async ({ data }) => listOwnerEmails(data.ownerKey));
 
 export const stopExtraction = createServerFn({ method: "POST" })
   .inputValidator((d) => ownerAndJob.parse(d))

@@ -4,7 +4,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useServerFn } from "@tanstack/react-start";
 import { toast } from "sonner";
 import { PlacePicker } from "@/components/place-picker";
-import { RunCard } from "@/components/run-card";
+import { EmailBox } from "@/components/email-box";
 import { Button } from "@/components/ui/button";
 import { useOwnerKey } from "@/hooks/use-owner-key";
 import { advanceExtractions, getExtractions, startExtraction } from "@/lib/jobs.functions";
@@ -81,7 +81,7 @@ function Index() {
         toast.error(result.error);
         return;
       }
-      toast.success("Run started. It keeps going even if you close this page.");
+      toast.success("Search started. It keeps going even if you close this page.");
       setKeyword("");
       void queryClient.invalidateQueries({ queryKey: ["runs"] });
     },
@@ -173,25 +173,21 @@ function Index() {
 
       <section className="mt-12" aria-labelledby="runs-heading">
         <h2 id="runs-heading" className="font-display text-2xl font-bold">
-          Your runs
+          Extracted emails
         </h2>
         <p className="mt-1 text-sm text-muted-foreground">
-          Saved on this device. Close the page whenever you like and come back for the results.
+          Every search adds to this one box. Saved on this device — close the page whenever you like.
         </p>
         {runs.isError ? (
-          <p className="mt-4 text-sm text-destructive">Couldn't load your runs. Refresh to try again.</p>
+          <p className="mt-4 text-sm text-destructive">Couldn't load your emails. Refresh to try again.</p>
         ) : !runs.data ? (
-          <p className="mt-4 text-sm text-muted-foreground">Loading your runs…</p>
+          <p className="mt-4 text-sm text-muted-foreground">Loading your emails…</p>
         ) : runs.data.length === 0 ? (
           <p className="mt-4 border-2 border-dashed border-border p-6 text-sm text-muted-foreground">
-            No runs yet. Start one above and it will show up here.
+            Nothing here yet. Start a search above and its emails will show up here.
           </p>
         ) : (
-          <ul className="mt-4 space-y-5">
-            {runs.data.map((run) => (
-              <RunCard key={run.id} run={run} ownerKey={ownerKey ?? ""} />
-            ))}
-          </ul>
+          <EmailBox runs={runs.data} ownerKey={ownerKey ?? ""} />
         )}
       </section>
     </main>

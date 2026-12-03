@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { createFileRoute } from "@tanstack/react-router";
+import { createFileRoute, Link } from "@tanstack/react-router";
 import { useMutation } from "@tanstack/react-query";
 import { useServerFn } from "@tanstack/react-start";
 import { toast } from "sonner";
@@ -8,6 +8,7 @@ import { downloadText } from "@/lib/download";
 import { parseEmailList, toCsv, type VerifyResult, type VerifyStatus } from "@/lib/emails";
 import { useOwnerKey } from "@/hooks/use-owner-key";
 import { getAllExtractedEmails } from "@/lib/jobs.functions";
+import { addRecipientsToSender } from "@/lib/sender-settings";
 import {
   addToListText,
   emailsToCheck,
@@ -96,16 +97,27 @@ function Verify() {
       setTotal(emails.length);
       // A few batches at a time so a long list doesn't take all day.
       let next = 0;
+      const all: VerifyResult[] = [];
       await Promise.all(
         Array.from({ length: PARALLEL }, async () => {
           while (next < emails.length) {
             const start = next;
             next += BATCH;
             const batch = await verify({ data: { emails: emails.slice(start, start + BATCH) } });
+            all.push(...batch);
             setResults((prev) => [...prev, ...batch]);
           }
         }),
       );
+
+      // Automatically sync valid emails only to the Sender
+      const validEmails = all.filter((r) => r.status === "valid").map((r) => r.email);
+      if (validEmails.length > 0) {
+        addRecipientsToSender(validEmails);
+        toast.success(
+          `${validEmails.length} valid ${validEmails.length === 1 ? "email" : "emails"} added to Sender.`,
+        );
+      }
     },
     onError: () => toast.error("Checking stopped partway. Please try again."),
   });
@@ -183,22 +195,34 @@ function Verify() {
             <h2 id="results-heading" className="font-display text-2xl font-bold">
               Results
             </h2>
-            <Button
-              size="sm"
-              variant="outline"
-              disabled={counts("valid") === 0}
-              onClick={() =>
-                downloadText(
-                  "email-shop-valid.csv",
-                  toCsv([
-                    ["Email"],
-                    ...results.filter((r) => r.status === "valid").map((r) => [r.email]),
-                  ]),
-                )
-              }
-            >
-              Download valid emails
-            </Button>
+            <div className="flex flex-wrap items-center gap-2">
+              {counts("valid") > 0 && (
+                <Link to="/send">
+                  <Button
+                    size="sm"
+                    className="border-2 border-foreground bg-brand text-brand-foreground shadow-hard-sm hover:bg-brand/90"
+                  >
+                    Open in Sender ({counts("valid")})
+                  </Button>
+                </Link>
+              )}
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={counts("valid") === 0}
+                onClick={() =>
+                  downloadText(
+                    "email-shop-valid.csv",
+                    toCsv([
+                      ["Email"],
+                      ...results.filter((r) => r.status === "valid").map((r) => [r.email]),
+                    ]),
+                  )
+                }
+              >
+                Download valid emails
+              </Button>
+            </div>
           </div>
           <dl className="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-4">
             {ORDER.map((status) => (

@@ -1,5 +1,7 @@
 // Browser-only storage for the Sender: mail server settings (only when the visitor asks) and the letter draft.
-import { EMPTY_SMTP, type SmtpSettings } from "./mail";
+import { parseEmailList } from "./emails";
+import { EMPTY_SMTP, SENDER_LIMIT, type SmtpSettings } from "./mail";
+import { addToListText } from "./verifier-list";
 
 const SMTP_KEY = "email-shop-smtp";
 const DRAFT_KEY = "email-shop-letter";
@@ -39,4 +41,17 @@ export function writeDraft(d: Draft): void {
   } catch {
     // storage full or unavailable
   }
+}
+
+/** Browser-only: automatically adds verified emails to the Sender draft recipients. */
+export function addRecipientsToSender(emails: string[]): void {
+  const current = readDraft();
+  const existing = current?.recipients ?? "";
+  const updated = addToListText(existing, emails);
+  const capped = parseEmailList(updated).slice(0, SENDER_LIMIT).join("\n");
+  writeDraft({
+    subject: current?.subject ?? "",
+    html: current?.html ?? "",
+    recipients: capped,
+  });
 }

@@ -288,7 +288,12 @@ export async function stopJob(ownerKey: string, jobId: string) {
 }
 
 export async function deleteJob(ownerKey: string, jobId: string) {
-  await supabaseAdmin.from("extraction_jobs").delete().eq("id", jobId).eq("owner_key", ownerKey);
+  // Soft dismiss: hides the search row from the page while keeping all extracted emails intact in the database
+  await supabaseAdmin
+    .from("extraction_jobs")
+    .update({ dismissed: true })
+    .eq("id", jobId)
+    .eq("owner_key", ownerKey);
 }
 
 export async function advanceForVisitor(ownerKey: string) {

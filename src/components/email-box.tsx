@@ -42,18 +42,17 @@ export function EmailBox({ runs, ownerKey }: { runs: Run[]; ownerKey: string }) 
   const remove = useServerFn(deleteExtraction);
   const refresh = () => queryClient.invalidateQueries({ queryKey: ["runs"] });
 
-  const found = runs.reduce((sum, r) => sum + r.emailsFound, 0);
   const skipped = runs.reduce((sum, r) => sum + r.skipped, 0);
   const sites = runs.reduce((sum, r) => sum + r.sitesFound, 0);
   const anyRunning = runs.some((r) => r.status === "running");
 
   const emails = useQuery({
-    queryKey: ["all-emails", ownerKey, runs.map((r) => r.id).join(","), found],
+    queryKey: ["all-emails", ownerKey, runs.map((r) => r.id).join(",")],
     queryFn: () => fetchEmails({ data: { ownerKey } }),
-    enabled: found > 0,
     placeholderData: (previous) => previous,
   });
-  const rows = found > 0 ? (emails.data ?? []) : [];
+  const rows = emails.data ?? [];
+  const found = rows.length;
   const count = (status: string) => rows.filter((r) => r.status === status).length;
 
   // All extracted emails join the verifier's list automatically
@@ -70,7 +69,10 @@ export function EmailBox({ runs, ownerKey }: { runs: Run[]; ownerKey: string }) 
 
   const removeRun = useMutation({
     mutationFn: (jobId: string) => remove({ data: { ownerKey, jobId } }),
-    onSuccess: refresh,
+    onSuccess: () => {
+      refresh();
+      queryClient.invalidateQueries({ queryKey: ["all-emails"] });
+    },
   });
 
   const exportAll = useMutation({
@@ -87,11 +89,7 @@ export function EmailBox({ runs, ownerKey }: { runs: Run[]; ownerKey: string }) 
       downloadText("email-shop-emails.csv", runCsv(all));
       await Promise.all(finished.map((jobId) => remove({ data: { ownerKey, jobId } })));
       await refresh();
-      toast.success(
-        finished.length === runs.length
-          ? `Downloaded ${all.length} emails. The box was cleared.`
-          : `Downloaded ${all.length} emails so far. Searches still going stay in the box.`,
-      );
+      toast.success(`Downloaded ${all.length} emails.`);
     },
     onError: () => toast.error("That didn't work. Please try again."),
   });
@@ -100,8 +98,8 @@ export function EmailBox({ runs, ownerKey }: { runs: Run[]; ownerKey: string }) 
     <div className="mt-4 border-2 border-foreground bg-card shadow-hard" data-testid="email-box">
       <div className="p-4 sm:p-5">
         <dl className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-          <Stat label="Emails found" value={found > 0 && emails.data ? rows.length : found} strong />
-          <Stat label="Searches" value={runs.length} />
+          <Stat label="Emails found" value={found} strong />
+          <Stat label="Active searches" value={runs.length} />
           <Stat label="Websites found" value={sites} />
           <Stat label="Gmail / Outlook left out" value={skipped} />
         </dl>
@@ -113,43 +111,45 @@ export function EmailBox({ runs, ownerKey }: { runs: Run[]; ownerKey: string }) 
           </dl>
         )}
 
-        <ul className="mt-4 divide-y divide-border border-y border-border" aria-label="Searches">
-          {runs.map((run) => {
-            const status = STATUS[run.status] ?? { label: run.status, className: "bg-secondary" };
-            return (
-              <li key={run.id} className="py-2" data-testid="search-row">
-                <div className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-3">
-                  <div className="min-w-0">
-                    <p className="truncate text-sm font-semibold">
-                      {run.keyword} <span className="font-normal text-muted-foreground">· {run.placeLabel}</span>
-                    </p>
-                    <p className="text-xs text-muted-foreground">
-                      {run.emailsFound} emails · {run.countriesDone} / {run.countriesTotal} countries
-                      {run.status === "running" && run.pagesLeft > 0 ? ` · ${run.pagesLeft} pages still to read` : ""}
-                    </p>
+        {runs.length > 0 && (
+          <ul className="mt-4 divide-y divide-border border-y border-border" aria-label="Searches">
+            {runs.map((run) => {
+              const status = STATUS[run.status] ?? { label: run.status, className: "bg-secondary" };
+              return (
+                <li key={run.id} className="py-2" data-testid="search-row">
+                  <div className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-3">
+                    <div className="min-w-0">
+                      <p className="truncate text-sm font-semibold">
+                        {run.keyword} <span className="font-normal text-muted-foreground">· {run.placeLabel}</span>
+                      </p>
+                      <p className="text-xs text-muted-foreground">
+                        {run.emailsFound} emails · {run.countriesDone} / {run.countriesTotal} countries
+                        {run.status === "running" && run.pagesLeft > 0 ? ` · ${run.pagesLeft} pages still to read` : ""}
+                      </p>
+                    </div>
+                    <div className="flex shrink-0 items-center gap-2">
+                      <span
+                        className={`border border-foreground px-2 py-0.5 font-mono text-[11px] font-semibold uppercase ${status.className}`}
+                      >
+                        {status.label}
+                      </span>
+                      {run.status === "running" ? (
+                        <Button size="sm" variant="outline" disabled={stopRun.isPending} onClick={() => stopRun.mutate(run.id)}>
+                          Stop
+                        </Button>
+                      ) : (
+                        <Button size="sm" variant="ghost" disabled={removeRun.isPending} onClick={() => removeRun.mutate(run.id)}>
+                          Remove
+                        </Button>
+                      )}
+                    </div>
                   </div>
-                  <div className="flex shrink-0 items-center gap-2">
-                    <span
-                      className={`border border-foreground px-2 py-0.5 font-mono text-[11px] font-semibold uppercase ${status.className}`}
-                    >
-                      {status.label}
-                    </span>
-                    {run.status === "running" ? (
-                      <Button size="sm" variant="outline" disabled={stopRun.isPending} onClick={() => stopRun.mutate(run.id)}>
-                        Stop
-                      </Button>
-                    ) : (
-                      <Button size="sm" variant="ghost" disabled={removeRun.isPending} onClick={() => removeRun.mutate(run.id)}>
-                        Remove
-                      </Button>
-                    )}
-                  </div>
-                </div>
-                {run.note && <p className="mt-1 text-sm font-medium text-destructive">{run.note}</p>}
-              </li>
-            );
-          })}
-        </ul>
+                  {run.note && <p className="mt-1 text-sm font-medium text-destructive">{run.note}</p>}
+                </li>
+              );
+            })}
+          </ul>
+        )}
 
         {anyRunning && (
           <p className="mt-3 text-sm text-muted-foreground">
@@ -169,8 +169,7 @@ export function EmailBox({ runs, ownerKey }: { runs: Run[]; ownerKey: string }) 
           </Button>
         </div>
         <p className="mt-2 text-xs text-muted-foreground">
-          Every email here is added to the verifier list automatically. Downloading the CSV clears finished
-          searches from this box.
+          Every email here is added to the verifier list automatically.
         </p>
       </div>
     </div>

@@ -1,0 +1,236 @@
+// Minimal SMTP client over plain sockets: implicit TLS (465), STARTTLS (587) or none.
+import net from "node:net";
+import tls from "node:tls";
+import { buildMime, fillPlaceholders, recipientValues, type Letter, type SmtpSettings } from "./mail";
+
+const TIMEOUT_MS = 25_000;
+
+type Reply = { code: number; text: string };
+type Sock = net.Socket | tls.TLSSocket;
+
+export class SmtpError extends Error {
+  constructor(
+    message: string,
+    readonly code: number,
+  ) {
+    super(message);
+  }
+}
+
+class Connection {
+  private buffer = "";
+  private lines: string[] = [];
+  private waiting: ((r: Reply | Error) => void) | null = null;
+  private failure: Error | null = null;
+  private socket: Sock;
+  private readonly onData = (chunk: Buffer | string) => this.feed(chunk.toString());
+  private readonly onError = (err: Error) => this.fail(err);
+  private readonly onClose = () => this.fail(new Error("Connection closed by the server"));
+
+  constructor(socket: Sock) {
+    this.socket = socket;
+    this.attach(socket);
+  }
+
+  private attach(socket: Sock) {
+    socket.setEncoding?.("utf8");
+    socket.on("data", this.onData);
+    socket.on("error", this.onError);
+    socket.on("close", this.onClose);
+  }
+
+  private detach(socket: Sock) {
+    socket.off("data", this.onData);
+    socket.off("error", this.onError);
+    socket.off("close", this.onClose);
+  }
+
+  private fail(err: Error) {
+    this.failure ??= err;
+    const w = this.waiting;
+    this.waiting = null;
+    w?.(err);
+  }
+
+  private feed(text: string) {
+    this.buffer += text;
+    let i: number;
+    while ((i = this.buffer.indexOf("\n")) >= 0) {
+      const line = this.buffer.slice(0, i).replace(/\r$/, "");
+      this.buffer = this.buffer.slice(i + 1);
+      this.lines.push(line);
+      // "250-..." continues, "250 ..." ends a reply
+      if (/^\d{3}(?: |$)/.test(line)) {
+        const reply = { code: Number(line.slice(0, 3)), text: this.lines.map((l) => l.slice(4)).join("\n") };
+        this.lines = [];
+        const w = this.waiting;
+        this.waiting = null;
+        w?.(reply);
+      }
+    }
+  }
+
+  read(): Promise<Reply> {
+    if (this.failure) return Promise.reject(this.failure);
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.waiting = null;
+        reject(new Error("The mail server took too long to answer"));
+      }, TIMEOUT_MS);
+      this.waiting = (r) => {
+        clearTimeout(timer);
+        if (r instanceof Error) reject(r);
+        else resolve(r);
+      };
+    });
+  }
+
+  async command(line: string, expect: number[]): Promise<Reply> {
+    this.socket.write(`${line}\r\n`);
+    return this.expect(expect);
+  }
+
+  async expect(codes: number[]): Promise<Reply> {
+    const reply = await this.read();
+    if (!codes.includes(reply.code)) throw new SmtpError(reply.text || `Server replied ${reply.code}`, reply.code);
+    return reply;
+  }
+
+  write(data: string) {
+    this.socket.write(data);
+  }
+
+  async upgrade(host: string) {
+    const plain = this.socket;
+    this.detach(plain);
+    const secure = await new Promise<tls.TLSSocket>((resolve, reject) => {
+      const s = tls.connect({ socket: plain as net.Socket, servername: host }, () => resolve(s));
+      s.once("error", reject);
+    });
+    this.socket = secure;
+    this.attach(secure);
+  }
+
+  close() {
+    this.detach(this.socket);
+    this.socket.on("error", () => {});
+    this.socket.end();
+  }
+}
+
+function open(s: SmtpSettings): Promise<Sock> {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error("Couldn't reach the mail server")), TIMEOUT_MS);
+    const done = (sock: Sock) => {
+      clearTimeout(timer);
+      sock.off("error", fail);
+      resolve(sock);
+    };
+    const fail = (err: Error) => {
+      clearTimeout(timer);
+      reject(err);
+    };
+    const sock: Sock =
+      s.security === "ssl"
+        ? tls.connect({ host: s.host, port: s.port, servername: s.host }, () => done(sock))
+        : net.connect({ host: s.host, port: s.port }, () => done(sock));
+    sock.once("error", fail);
+  });
+}
+
+const b64 = (s: string) => Buffer.from(s, "utf8").toString("base64");
+
+/** Plain words for what went wrong, without raw server output. */
+export function friendlyError(err: unknown): string {
+  if (err instanceof SmtpError) {
+    if (err.code === 535 || err.code === 534) return "The mail server rejected the username or password.";
+    if (err.code === 530) return "The mail server needs a username and password, or a secure connection.";
+    return `The mail server refused: ${err.message.split("\n")[0]?.slice(0, 160) ?? err.code}`;
+  }
+  const msg = err instanceof Error ? err.message : "";
+  if (/ENOTFOUND|getaddrinfo|EAI_AGAIN/i.test(msg)) return "That mail server address couldn't be found.";
+  if (/ECONNREFUSED/i.test(msg)) return "The mail server refused the connection. Check the port.";
+  if (/certificate|ssl|tls|wrong version/i.test(msg))
+    return "Secure connection failed. Try the other security option (SSL/TLS on 465, STARTTLS on 587).";
+  if (/too long|reach|timed? ?out|ETIMEDOUT/i.test(msg))
+    return "The mail server didn't answer. Check the server address and port (port 25 is usually blocked).";
+  if (/closed/i.test(msg)) return "The mail server closed the connection.";
+  return "Couldn't send through this mail server. Check the settings.";
+}
+
+export type SendResult = { email: string; ok: boolean; error?: string };
+
+/** Opens one connection, signs in, sends the letter to each recipient, and reports each outcome. */
+export async function sendLetters(
+  s: SmtpSettings,
+  letter: Letter,
+  recipients: string[],
+  pauseMs: number,
+): Promise<{ results: SendResult[]; error?: string }> {
+  let conn: Connection | null = null;
+  try {
+    conn = new Connection(await open(s));
+    await conn.expect([220]);
+    const helloName = s.fromEmail.split("@")[1] ?? "localhost";
+    let ehlo = await conn.command(`EHLO ${helloName}`, [250]);
+    if (s.security === "starttls") {
+      await conn.command("STARTTLS", [220]);
+      await conn.upgrade(s.host);
+      ehlo = await conn.command(`EHLO ${helloName}`, [250]);
+    }
+    if (s.username) {
+      const caps = ehlo.text.toUpperCase();
+      if (/AUTH[ =][^\n]*PLAIN/.test(caps) || !/AUTH[ =][^\n]*LOGIN/.test(caps)) {
+        await conn.command(`AUTH PLAIN ${b64(`\0${s.username}\0${s.password}`)}`, [235]);
+      } else {
+        await conn.command("AUTH LOGIN", [334]);
+        await conn.command(b64(s.username), [334]);
+        await conn.command(b64(s.password), [235]);
+      }
+    }
+  } catch (err) {
+    console.error("smtp connect failed", err);
+    conn?.close();
+    return { results: [], error: friendlyError(err) };
+  }
+
+  const results: SendResult[] = [];
+  const domain = s.fromEmail.split("@")[1] ?? "localhost";
+  for (const [i, to] of recipients.entries()) {
+    if (i > 0 && pauseMs > 0) await new Promise((r) => setTimeout(r, pauseMs));
+    const values = recipientValues(to);
+    try {
+      await conn.command(`MAIL FROM:<${s.fromEmail}>`, [250]);
+      await conn.command(`RCPT TO:<${to}>`, [250, 251]);
+      await conn.command("DATA", [354]);
+      const id = crypto.randomUUID();
+      conn.write(
+        buildMime({
+          fromEmail: s.fromEmail,
+          fromName: s.fromName,
+          to,
+          replyTo: s.replyTo,
+          subject: fillPlaceholders(letter.subject, values, false),
+          html: fillPlaceholders(letter.html, values, true),
+          messageId: `${id}@${domain}`,
+          boundary: `es-${id}`,
+          date: new Date(),
+        }),
+      );
+      await conn.command(".", [250]);
+      results.push({ email: to, ok: true });
+    } catch (err) {
+      results.push({ email: to, ok: false, error: friendlyError(err) });
+      if (!(err instanceof SmtpError)) {
+        // the connection itself broke: the rest of this group can't go out
+        for (const rest of recipients.slice(i + 1)) results.push({ email: rest, ok: false, error: friendlyError(err) });
+        conn.close();
+        return { results };
+      }
+      await conn.command("RSET", [250]).catch(() => {});
+    }
+  }
+  await conn.command("QUIT", [221]).catch(() => {});
+  conn.close();
+  return { results };
+}

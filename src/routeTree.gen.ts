@@ -10,12 +10,18 @@
 
 import { Route as rootRouteImport } from './routes/__root'
 import { Route as IndexRouteImport } from './routes/index'
+import { Route as SendRouteImport } from './routes/send'
 import { Route as VerifyRouteImport } from './routes/verify'
 import { Route as ApiPublicJobsProcessRouteImport } from './routes/api/public/jobs/process'
 
 const IndexRoute = IndexRouteImport.update({
   id: '/',
   path: '/',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const SendRoute = SendRouteImport.update({
+  id: '/send',
+  path: '/send',
   getParentRoute: () => rootRouteImport,
 } as any)
 const VerifyRoute = VerifyRouteImport.update({
@@ -31,30 +37,34 @@ const ApiPublicJobsProcessRoute = ApiPublicJobsProcessRouteImport.update({
 
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
+  '/send': typeof SendRoute
   '/verify': typeof VerifyRoute
   '/api/public/jobs/process': typeof ApiPublicJobsProcessRoute
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
+  '/send': typeof SendRoute
   '/verify': typeof VerifyRoute
   '/api/public/jobs/process': typeof ApiPublicJobsProcessRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/': typeof IndexRoute
+  '/send': typeof SendRoute
   '/verify': typeof VerifyRoute
   '/api/public/jobs/process': typeof ApiPublicJobsProcessRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
-  fullPaths: '/' | '/verify' | '/api/public/jobs/process'
+  fullPaths: '/' | '/send' | '/verify' | '/api/public/jobs/process'
   fileRoutesByTo: FileRoutesByTo
-  to: '/' | '/verify' | '/api/public/jobs/process'
-  id: '__root__' | '/' | '/verify' | '/api/public/jobs/process'
+  to: '/' | '/send' | '/verify' | '/api/public/jobs/process'
+  id: '__root__' | '/' | '/send' | '/verify' | '/api/public/jobs/process'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
+  SendRoute: typeof SendRoute
   VerifyRoute: typeof VerifyRoute
   ApiPublicJobsProcessRoute: typeof ApiPublicJobsProcessRoute
 }
@@ -66,6 +76,13 @@ declare module '@tanstack/react-router' {
       path: '/'
       fullPath: '/'
       preLoaderRoute: typeof IndexRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/send': {
+      id: '/send'
+      path: '/send'
+      fullPath: '/send'
+      preLoaderRoute: typeof SendRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/verify': {
@@ -87,6 +104,7 @@ declare module '@tanstack/react-router' {
 
 const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
+  SendRoute: SendRoute,
   VerifyRoute: VerifyRoute,
   ApiPublicJobsProcessRoute: ApiPublicJobsProcessRoute,
 }

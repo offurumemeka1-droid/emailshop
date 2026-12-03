@@ -21,6 +21,9 @@ export function SiteHeader() {
           <Link to="/verify" className={linkClass} activeProps={{ className: activeClass }}>
             Verifier
           </Link>
+          <Link to="/send" className={linkClass} activeProps={{ className: activeClass }}>
+            Sender
+          </Link>
         </nav>
       </div>
     </header>

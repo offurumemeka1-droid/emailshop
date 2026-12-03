@@ -1,0 +1,426 @@
+import { useEffect, useRef, useState } from "react";
+import { createFileRoute } from "@tanstack/react-router";
+import { useMutation } from "@tanstack/react-query";
+import { useServerFn } from "@tanstack/react-start";
+import { toast } from "sonner";
+import { Button } from "@/components/ui/button";
+import { downloadText } from "@/lib/download";
+import { isValidEmailSyntax, parseEmailList, toCsv } from "@/lib/emails";
+import {
+  EMPTY_SMTP,
+  fillPlaceholders,
+  letterSchema,
+  PAUSE_CHOICES,
+  PORT_FOR,
+  recipientValues,
+  SEND_BATCH,
+  SENDER_LIMIT,
+  smtpSchema,
+  type SmtpSettings,
+} from "@/lib/mail";
+import { sendLetterBatch } from "@/lib/sender.functions";
+import { readDraft, readSmtp, writeDraft, writeSmtp } from "@/lib/sender-settings";
+import { addToListText, readVerifierText } from "@/lib/verifier-list";
+
+const TITLE = "Email sender — Email Shop";
+const DESCRIPTION =
+  "Send an HTML letter to your list through your own mail server (SMTP). Test it first, track every send. No sign-up.";
+
+export const Route = createFileRoute("/send")({
+  head: () => ({
+    meta: [
+      { title: TITLE },
+      { name: "description", content: DESCRIPTION },
+      { property: "og:title", content: TITLE },
+      { property: "og:description", content: DESCRIPTION },
+      { property: "og:type", content: "website" },
+      { name: "twitter:card", content: "summary" },
+    ],
+  }),
+  component: Send,
+});
+
+const SAMPLE_HTML = `<div style="font-family: Arial, sans-serif; max-width: 560px; margin: 0 auto; color: #1f1f1f;">
+  <h1 style="font-size: 22px;">Hello {{company}} team,</h1>
+  <p>We help businesses like yours grow. I'd love to show you how.</p>
+  <p><a href="https://example.com" style="background:#e8642c;color:#ffffff;padding:10px 18px;text-decoration:none;display:inline-block;">Book a call</a></p>
+  <p style="font-size: 12px; color: #777;">You received this at {{email}}. Reply "no thanks" and we won't write again.</p>
+</div>`;
+
+const field =
+  "h-11 w-full border-2 border-foreground bg-card px-3 text-sm outline-hidden placeholder:text-muted-foreground focus-visible:ring-3 focus-visible:ring-ring";
+const SECURITY_LABEL: Record<SmtpSettings["security"], string> = {
+  ssl: "SSL/TLS",
+  starttls: "STARTTLS",
+  none: "None",
+};
+
+type Outcome = { email: string; ok: boolean; error?: string };
+
+function Send() {
+  const sendBatch = useServerFn(sendLetterBatch);
+  const [smtp, setSmtp] = useState<SmtpSettings>(EMPTY_SMTP);
+  const [remember, setRemember] = useState(false);
+  const [subject, setSubject] = useState("");
+  const [html, setHtml] = useState(SAMPLE_HTML);
+  const [recipientText, setRecipientText] = useState("");
+  const [testTo, setTestTo] = useState("");
+  const [pause, setPause] = useState<(typeof PAUSE_CHOICES)[number]>(1);
+  const [loaded, setLoaded] = useState(false);
+  const [outcomes, setOutcomes] = useState<Outcome[]>([]);
+  const [total, setTotal] = useState(0);
+  const stopRef = useRef(false);
+
+  useEffect(() => {
+    const saved = readSmtp();
+    if (saved) {
+      setSmtp(saved);
+      setRemember(true);
+    }
+    const draft = readDraft();
+    if (draft) {
+      setSubject(draft.subject);
+      setHtml(draft.html || SAMPLE_HTML);
+      setRecipientText(draft.recipients);
+    }
+    setLoaded(true);
+  }, []);
+  useEffect(() => {
+    if (loaded) writeSmtp(remember ? smtp : null);
+  }, [loaded, remember, smtp]);
+  useEffect(() => {
+    if (loaded) writeDraft({ subject, html, recipients: recipientText });
+  }, [loaded, subject, html, recipientText]);
+
+  const set = <K extends keyof SmtpSettings>(key: K, value: SmtpSettings[K]) =>
+    setSmtp((prev) => ({ ...prev, [key]: value }));
+
+  const recipients = parseEmailList(recipientText).filter(isValidEmailSyntax);
+  const toSend = recipients.slice(0, SENDER_LIMIT);
+
+  /** Checks the settings and letter, telling the visitor what's missing. */
+  const ready = () => {
+    const s = smtpSchema.safeParse(smtp);
+    if (!s.success) {
+      const path = String(s.error.issues[0]?.path[0] ?? "");
+      const what: Record<string, string> = {
+        host: "the mail server address",
+        port: "the port",
+        fromEmail: "a valid sender email",
+        replyTo: "a valid reply-to email (or leave it empty)",
+      };
+      toast.error(`Please enter ${what[path] ?? "the mail server settings"}.`);
+      return null;
+    }
+    const l = letterSchema.safeParse({ subject, html });
+    if (!l.success) {
+      toast.error("Please write a subject and the letter.");
+      return null;
+    }
+    return { smtp: s.data, letter: l.data };
+  };
+
+  const test = useMutation({
+    mutationFn: async () => {
+      const input = ready();
+      if (!input) return;
+      if (!isValidEmailSyntax(testTo.trim().toLowerCase())) {
+        toast.error("Enter the address to send the test to.");
+        return;
+      }
+      const res = await sendBatch({ data: { ...input, recipients: [testTo.trim().toLowerCase()], pauseMs: 0 } });
+      const first = res.results[0];
+      if (res.error) toast.error(res.error);
+      else if (first?.ok) toast.success(`Test sent to ${first.email}. Check that inbox.`);
+      else toast.error(first?.error ?? "The test didn't go out.");
+    },
+    onError: () => toast.error("The test didn't go out. Please try again."),
+  });
+
+  const sendAll = useMutation({
+    mutationFn: async () => {
+      const input = ready();
+      if (!input) return;
+      stopRef.current = false;
+      setOutcomes([]);
+      setTotal(toSend.length);
+      for (let i = 0; i < toSend.length; i += SEND_BATCH) {
+        if (stopRef.current) break;
+        if (i > 0 && pause > 0) await new Promise((r) => setTimeout(r, pause * 1000));
+        const res = await sendBatch({
+          data: { ...input, recipients: toSend.slice(i, i + SEND_BATCH), pauseMs: pause * 1000 },
+        });
+        if (res.error) {
+          toast.error(res.error);
+          return;
+        }
+        setOutcomes((prev) => [...prev, ...res.results]);
+      }
+      toast.success(stopRef.current ? "Sending stopped." : "All done.");
+    },
+    onError: () => toast.error("Sending stopped partway. Please try again."),
+  });
+
+  const sent = outcomes.filter((o) => o.ok).length;
+  const failed = outcomes.filter((o) => !o.ok);
+  const busy = test.isPending || sendAll.isPending;
+  const preview = fillPlaceholders(html, recipientValues(toSend[0] ?? "info@acme.com"), true);
+
+  return (
+    <main className="mx-auto max-w-5xl px-4 py-10">
+      <section className="max-w-3xl">
+        <p className="font-mono text-xs font-semibold uppercase tracking-widest text-brand">Email sender</p>
+        <h1 className="mt-2 font-display text-4xl leading-[1.05] font-extrabold tracking-tight sm:text-6xl">
+          Write it once. Send it to your list.
+        </h1>
+        <p className="mt-4 text-lg text-muted-foreground">
+          Design an HTML letter and send it through your own mail server. Send yourself a test first.
+        </p>
+      </section>
+
+      <section className="mt-8 border-2 border-foreground bg-card p-4 shadow-hard sm:p-6" aria-labelledby="smtp-heading">
+        <h2 id="smtp-heading" className="font-display text-xl font-bold">
+          1. Mail server (SMTP)
+        </h2>
+        <p className="mt-1 text-sm text-muted-foreground">
+          Find these in your email provider's settings. Your password is only used to sign in to your mail
+          server while sending; Email Shop doesn't keep it.
+        </p>
+        <div className="mt-4 grid gap-4 md:grid-cols-[2fr_1fr_1fr]">
+          <Field id="smtp-host" label="SMTP server">
+            <input id="smtp-host" className={field} value={smtp.host} placeholder="smtp.yourprovider.com" onChange={(e) => set("host", e.target.value.trim())} />
+          </Field>
+          <Field id="smtp-security" label="Security">
+            <select
+              id="smtp-security"
+              className={field}
+              value={smtp.security}
+              onChange={(e) => {
+                const security = e.target.value as SmtpSettings["security"];
+                setSmtp((prev) => ({ ...prev, security, port: PORT_FOR[security] }));
+              }}
+            >
+              {(Object.keys(SECURITY_LABEL) as SmtpSettings["security"][]).map((k) => (
+                <option key={k} value={k}>
+                  {SECURITY_LABEL[k]}
+                </option>
+              ))}
+            </select>
+          </Field>
+          <Field id="smtp-port" label="Port">
+            <input id="smtp-port" type="number" inputMode="numeric" className={field} value={smtp.port} onChange={(e) => set("port", Number(e.target.value) || 0)} />
+          </Field>
+          <Field id="smtp-user" label="Username">
+            <input id="smtp-user" autoComplete="off" className={field} value={smtp.username} placeholder="Usually your email address" onChange={(e) => set("username", e.target.value)} />
+          </Field>
+          <Field id="smtp-pass" label="Password" className="md:col-span-2">
+            <input id="smtp-pass" type="password" autoComplete="new-password" className={field} value={smtp.password} placeholder="Password or app password" onChange={(e) => set("password", e.target.value)} />
+          </Field>
+          <Field id="from-name" label="Sender name">
+            <input id="from-name" className={field} value={smtp.fromName} placeholder="Bidex Global" onChange={(e) => set("fromName", e.target.value)} />
+          </Field>
+          <Field id="from-email" label="Sender email">
+            <input id="from-email" type="email" className={field} value={smtp.fromEmail} placeholder="hello@yourcompany.com" onChange={(e) => set("fromEmail", e.target.value.trim())} />
+          </Field>
+          <Field id="reply-to" label="Reply-to (optional)">
+            <input id="reply-to" type="email" className={field} value={smtp.replyTo} placeholder="sales@yourcompany.com" onChange={(e) => set("replyTo", e.target.value.trim())} />
+          </Field>
+        </div>
+        <label className="mt-4 flex min-h-9 cursor-pointer items-center gap-2 text-sm font-semibold">
+          <input type="checkbox" checked={remember} onChange={(e) => setRemember(e.target.checked)} className="size-5 shrink-0 accent-foreground" />
+          Remember these settings on this device
+        </label>
+      </section>
+
+      <section className="mt-6 border-2 border-foreground bg-card p-4 shadow-hard sm:p-6" aria-labelledby="letter-heading">
+        <h2 id="letter-heading" className="font-display text-xl font-bold">
+          2. Letter
+        </h2>
+        <Field id="subject" label="Subject" className="mt-4">
+          <input id="subject" className={field} maxLength={300} value={subject} placeholder="Quick question for {{company}}" onChange={(e) => setSubject(e.target.value)} />
+        </Field>
+        <div className="mt-4 grid gap-4 md:grid-cols-2">
+          <Field id="html" label="HTML letter">
+            <textarea
+              id="html"
+              rows={16}
+              spellCheck={false}
+              value={html}
+              onChange={(e) => setHtml(e.target.value)}
+              className="w-full border-2 border-foreground bg-card p-3 font-mono text-xs outline-hidden focus-visible:ring-3 focus-visible:ring-ring"
+            />
+          </Field>
+          <div>
+            <p className="mb-1.5 text-sm font-semibold">Preview</p>
+            <iframe
+              title="Letter preview"
+              sandbox=""
+              srcDoc={preview}
+              className="h-[calc(100%-1.75rem)] min-h-80 w-full border-2 border-foreground bg-white"
+            />
+          </div>
+        </div>
+        <p className="mt-3 text-xs text-muted-foreground">
+          Personalise with <code className="font-mono">{"{{company}}"}</code>, <code className="font-mono">{"{{domain}}"}</code>{" "}
+          and <code className="font-mono">{"{{email}}"}</code>. A plain-text copy is added automatically. Tip: include your
+          company address and a way to opt out.
+        </p>
+      </section>
+
+      <section className="mt-6 border-2 border-foreground bg-card p-4 shadow-hard sm:p-6" aria-labelledby="recipients-heading">
+        <h2 id="recipients-heading" className="font-display text-xl font-bold">
+          3. Recipients
+        </h2>
+        <Field id="recipients" label="Send to" className="mt-4">
+          <textarea
+            id="recipients"
+            rows={6}
+            value={recipientText}
+            onChange={(e) => setRecipientText(e.target.value)}
+            placeholder={"one@company.com\ntwo@another.org"}
+            className="w-full border-2 border-foreground bg-card p-3 font-mono text-sm outline-hidden placeholder:text-muted-foreground focus-visible:ring-3 focus-visible:ring-ring"
+          />
+        </Field>
+        <div className="mt-2 flex flex-wrap items-center justify-between gap-3">
+          <p className="text-sm text-muted-foreground">
+            {recipients.length > SENDER_LIMIT
+              ? `${recipients.length} addresses — only the first ${SENDER_LIMIT.toLocaleString("en-US")} will be sent.`
+              : `${recipients.length} ${recipients.length === 1 ? "address" : "addresses"} ready.`}
+          </p>
+          <div className="flex flex-wrap gap-2">
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              disabled={busy}
+              onClick={() => {
+                const list = parseEmailList(readVerifierText());
+                if (list.length === 0) toast.error("The verifier list is empty.");
+                else setRecipientText((prev) => addToListText(prev, list));
+              }}
+            >
+              Add verifier list
+            </Button>
+            {recipientText && (
+              <Button type="button" size="sm" variant="ghost" disabled={busy} onClick={() => setRecipientText("")}>
+                Clear
+              </Button>
+            )}
+          </div>
+        </div>
+
+        <fieldset className="mt-5">
+          <legend className="mb-1.5 text-sm font-semibold">Pause between emails (seconds)</legend>
+          <div className="flex gap-2">
+            {PAUSE_CHOICES.map((n) => (
+              <button
+                key={n}
+                type="button"
+                aria-pressed={pause === n}
+                onClick={() => setPause(n)}
+                className={`h-9 min-w-12 border-2 border-foreground px-2 font-mono text-sm font-semibold ${
+                  pause === n ? "bg-foreground text-background" : "bg-card hover:bg-secondary"
+                }`}
+              >
+                {n}
+              </button>
+            ))}
+          </div>
+        </fieldset>
+
+        <div className="mt-6 grid gap-4 border-t border-border pt-5 md:grid-cols-[minmax(0,1fr)_auto] md:items-end">
+          <div className="flex flex-wrap items-end gap-2">
+            <Field id="test-to" label="Send a test to" className="min-w-0 grow">
+              <input id="test-to" type="email" className={field} value={testTo} placeholder="you@yourcompany.com" onChange={(e) => setTestTo(e.target.value)} />
+            </Field>
+            <Button type="button" size="lg" variant="outline" disabled={busy} onClick={() => test.mutate()}>
+              {test.isPending ? "Sending test…" : "Send test"}
+            </Button>
+          </div>
+          {sendAll.isPending ? (
+            <Button type="button" size="lg" variant="outline" onClick={() => (stopRef.current = true)}>
+              Stop ({outcomes.length} / {total})
+            </Button>
+          ) : (
+            <Button
+              type="button"
+              size="lg"
+              disabled={busy || toSend.length === 0}
+              onClick={() => sendAll.mutate()}
+              className="border-2 border-foreground bg-brand text-brand-foreground shadow-hard-sm hover:bg-brand/90"
+            >
+              Send to {toSend.length.toLocaleString("en-US")} {toSend.length === 1 ? "recipient" : "recipients"}
+            </Button>
+          )}
+        </div>
+      </section>
+
+      {outcomes.length > 0 && (
+        <section className="mt-10" aria-labelledby="report-heading">
+          <div className="flex flex-wrap items-end justify-between gap-3">
+            <h2 id="report-heading" className="font-display text-2xl font-bold">
+              Sending report
+            </h2>
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() =>
+                downloadText(
+                  "email-shop-send-report.csv",
+                  toCsv([["Email", "Result", "Why"], ...outcomes.map((o) => [o.email, o.ok ? "Sent" : "Failed", o.error ?? ""])]),
+                )
+              }
+            >
+              Download report
+            </Button>
+          </div>
+          <dl className="mt-4 grid grid-cols-3 gap-3">
+            <Count label="Sent" value={sent} />
+            <Count label="Failed" value={failed.length} />
+            <Count label="Left" value={Math.max(0, total - outcomes.length)} />
+          </dl>
+          {failed.length > 0 && (
+            <div className="mt-5 overflow-x-auto border-2 border-foreground bg-card shadow-hard">
+              <table className="w-full text-left text-sm">
+                <thead className="bg-secondary font-mono text-xs uppercase">
+                  <tr>
+                    <th className="px-4 py-2">Not sent</th>
+                    <th className="px-4 py-2">Why</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {failed.slice(0, 500).map((o) => (
+                    <tr key={o.email} className="border-t border-border">
+                      <td className="px-4 py-2 font-mono text-[13px] break-all">{o.email}</td>
+                      <td className="px-4 py-2 text-muted-foreground">{o.error}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </section>
+      )}
+    </main>
+  );
+}
+
+function Field({ id, label, className, children }: { id: string; label: string; className?: string; children: React.ReactNode }) {
+  return (
+    <div className={className}>
+      <label htmlFor={id} className="mb-1.5 block text-sm font-semibold">
+        {label}
+      </label>
+      {children}
+    </div>
+  );
+}
+
+function Count({ label, value }: { label: string; value: number }) {
+  return (
+    <div className="border-2 border-foreground bg-card p-3">
+      <dt className="font-mono text-[11px] uppercase text-muted-foreground">{label}</dt>
+      <dd className="font-display text-3xl font-bold">{value}</dd>
+    </div>
+  );
+}

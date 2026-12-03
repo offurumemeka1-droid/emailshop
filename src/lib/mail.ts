@@ -1,0 +1,147 @@
+// Client-safe rules for the Sender: settings shape, placeholders, plain-text fallback and the MIME message.
+import { z } from "zod";
+
+export const SENDER_LIMIT = 10_000;
+/** Recipients sent over one SMTP connection per server call. */
+export const SEND_BATCH = 10;
+export const PAUSE_CHOICES = [0, 1, 3, 5] as const;
+
+const noBreaks = (s: string) => !/[\r\n]/.test(s);
+
+export const smtpSchema = z.object({
+  host: z.string().trim().min(3).max(253).refine(noBreaks),
+  port: z.number().int().min(1).max(65535),
+  security: z.enum(["ssl", "starttls", "none"]),
+  username: z.string().max(320).refine(noBreaks),
+  password: z.string().max(1024).refine(noBreaks),
+  fromName: z.string().trim().max(120).refine(noBreaks),
+  fromEmail: z.email().max(320),
+  replyTo: z.union([z.email().max(320), z.literal("")]),
+});
+export type SmtpSettings = z.infer<typeof smtpSchema>;
+
+export const letterSchema = z.object({
+  subject: z.string().trim().min(1).max(300).refine(noBreaks),
+  html: z.string().min(1).max(200_000),
+});
+export type Letter = z.infer<typeof letterSchema>;
+
+export const EMPTY_SMTP: SmtpSettings = {
+  host: "",
+  port: 587,
+  security: "starttls",
+  username: "",
+  password: "",
+  fromName: "",
+  fromEmail: "",
+  replyTo: "",
+};
+
+/** The usual port for each kind of connection. */
+export const PORT_FOR: Record<SmtpSettings["security"], number> = { ssl: 465, starttls: 587, none: 2525 };
+
+/** Values a letter can drop in per recipient: {{email}}, {{domain}}, {{company}}. */
+export function recipientValues(email: string): Record<string, string> {
+  const domain = email.split("@")[1] ?? "";
+  const first = domain.split(".")[0] ?? "";
+  const company = first ? first.charAt(0).toUpperCase() + first.slice(1) : "";
+  return { email, domain, company };
+}
+
+export function fillPlaceholders(text: string, values: Record<string, string>, escape: boolean): string {
+  return text.replace(/\{\{\s*(\w+)\s*\}\}/g, (match, key: string) => {
+    const value = values[key.toLowerCase()];
+    if (value === undefined) return match;
+    return escape ? escapeHtml(value) : value;
+  });
+}
+
+function escapeHtml(s: string): string {
+  return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+}
+
+/** Readable plain-text version of an HTML letter, sent alongside it for mail apps that don't show HTML. */
+export function htmlToText(html: string): string {
+  return html
+    .replace(/<(script|style|head)[\s\S]*?<\/\1>/gi, "")
+    .replace(/<a\s[^>]*href=["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi, (_, href: string, label: string) => {
+      const text = label.replace(/<[^>]+>/g, "").trim();
+      return text && text !== href ? `${text} (${href})` : href;
+    })
+    .replace(/<br\s*\/?>/gi, "\n")
+    .replace(/<\/(p|div|h[1-6]|li|tr|table|blockquote)>/gi, "\n\n")
+    .replace(/<li[^>]*>/gi, "- ")
+    .replace(/<[^>]+>/g, "")
+    .replace(/&nbsp;/gi, " ")
+    .replace(/&amp;/gi, "&")
+    .replace(/&lt;/gi, "<")
+    .replace(/&gt;/gi, ">")
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;/gi, "'")
+    .replace(/[ \t]+\n/g, "\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+}
+
+function base64Utf8(text: string): string {
+  const bytes = new TextEncoder().encode(text);
+  let binary = "";
+  for (let i = 0; i < bytes.length; i += 0x8000) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  }
+  return btoa(binary);
+}
+
+function wrap76(s: string): string {
+  return s.replace(/.{1,76}/g, "$&\r\n").trimEnd();
+}
+
+/** A header value, encoded only when it holds non-ASCII characters. */
+export function encodeHeader(value: string): string {
+  const clean = value.replace(/[\r\n]+/g, " ");
+  return /^[\x20-\x7e]*$/.test(clean) ? clean : `=?UTF-8?B?${base64Utf8(clean)}?=`;
+}
+
+function address(email: string, name?: string): string {
+  if (!name) return `<${email}>`;
+  const encoded = encodeHeader(name);
+  return encoded === name ? `"${name.replace(/["\\]/g, "\\$&")}" <${email}>` : `${encoded} <${email}>`;
+}
+
+export type MimeInput = {
+  fromEmail: string;
+  fromName: string;
+  to: string;
+  replyTo: string;
+  subject: string;
+  html: string;
+  messageId: string;
+  boundary: string;
+  date: Date;
+};
+
+/** The full message (headers + HTML and plain-text parts) with SMTP dot-stuffing applied. */
+export function buildMime(m: MimeInput): string {
+  const text = htmlToText(m.html);
+  const headers = [
+    `From: ${address(m.fromEmail, m.fromName)}`,
+    `To: <${m.to}>`,
+    ...(m.replyTo ? [`Reply-To: <${m.replyTo}>`] : []),
+    `Subject: ${encodeHeader(m.subject)}`,
+    `Date: ${m.date.toUTCString()}`,
+    `Message-ID: <${m.messageId}>`,
+    "MIME-Version: 1.0",
+    `Content-Type: multipart/alternative; boundary="${m.boundary}"`,
+  ];
+  const part = (type: string, body: string) =>
+    [`--${m.boundary}`, `Content-Type: ${type}; charset=UTF-8`, "Content-Transfer-Encoding: base64", "", wrap76(base64Utf8(body))].join("\r\n");
+  const message = [
+    headers.join("\r\n"),
+    "",
+    part("text/plain", text),
+    part("text/html", m.html),
+    `--${m.boundary}--`,
+    "",
+  ].join("\r\n");
+  return message.replace(/^\./gm, "..");
+}

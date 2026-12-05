@@ -198,7 +198,7 @@ export async function sendLetters(
   const domain = s.fromEmail.split("@")[1] ?? "localhost";
   for (const [i, to] of recipients.entries()) {
     if (i > 0 && pauseMs > 0) await new Promise((r) => setTimeout(r, pauseMs));
-    const values = recipientValues(to);
+    const values = recipientValues(to, letter.emailUrl);
     try {
       await conn.command(`MAIL FROM:<${s.fromEmail}>`, [250]);
       await conn.command(`RCPT TO:<${to}>`, [250, 251]);

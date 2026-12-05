@@ -13,6 +13,7 @@ import {
   PAUSE_CHOICES,
   PORT_FOR,
   recipientValues,
+  REPLACEMENTS,
   SEND_BATCH,
   SENDER_LIMIT,
   smtpSchema,
@@ -41,10 +42,10 @@ export const Route = createFileRoute("/send")({
 });
 
 const SAMPLE_HTML = `<div style="font-family: Arial, sans-serif; max-width: 560px; margin: 0 auto; color: #1f1f1f;">
-  <h1 style="font-size: 22px;">Hello {{company}} team,</h1>
+  <h1 style="font-size: 22px;">Dear [[-Email-]],</h1>
   <p>We help businesses like yours grow. I'd love to show you how.</p>
   <p><a href="https://example.com" style="background:#e8642c;color:#ffffff;padding:10px 18px;text-decoration:none;display:inline-block;">Book a call</a></p>
-  <p style="font-size: 12px; color: #777;">You received this at {{email}}. Reply "no thanks" and we won't write again.</p>
+  <p style="font-size: 12px; color: #777;">Domain Name: [[-Domain-]]. Reply "no thanks" and we won't write again.</p>
 </div>`;
 
 const field =
@@ -65,6 +66,7 @@ function Send() {
   const [remember, setRemember] = useState(false);
   const [subject, setSubject] = useState("");
   const [html, setHtml] = useState(SAMPLE_HTML);
+  const [emailUrl, setEmailUrl] = useState("");
   const [recipientText, setRecipientText] = useState("");
   const [testTo, setTestTo] = useState("");
   const [pause, setPause] = useState<(typeof PAUSE_CHOICES)[number]>(1);
@@ -110,6 +112,7 @@ function Send() {
       setSubject(draft.subject);
       setHtml(draft.html || SAMPLE_HTML);
       setRecipientText(draft.recipients);
+      setEmailUrl(draft.emailUrl ?? "");
     }
     setLoaded(true);
   }, []);
@@ -117,8 +120,8 @@ function Send() {
     if (loaded) writeSmtp(remember ? smtp : null);
   }, [loaded, remember, smtp]);
   useEffect(() => {
-    if (loaded) writeDraft({ subject, html, recipients: recipientText });
-  }, [loaded, subject, html, recipientText]);
+    if (loaded) writeDraft({ subject, html, recipients: recipientText, emailUrl });
+  }, [loaded, subject, html, recipientText, emailUrl]);
 
   const set = <K extends keyof SmtpSettings>(key: K, value: SmtpSettings[K]) =>
     setSmtp((prev) => ({ ...prev, [key]: value }));
@@ -140,9 +143,10 @@ function Send() {
       toast.error(`Please enter ${what[path] ?? "the mail server settings"}.`);
       return null;
     }
-    const l = letterSchema.safeParse({ subject, html });
+    const l = letterSchema.safeParse({ subject, html, emailUrl });
     if (!l.success) {
-      toast.error("Please write a subject and the letter.");
+      const long = l.error.issues[0]?.path[0] === "emailUrl";
+      toast.error(long ? "The [[-Email-URL-]] value is too long." : "Please write a subject and the letter.");
       return null;
     }
     return { smtp: s.data, letter: l.data };
@@ -192,7 +196,7 @@ function Send() {
   const sent = outcomes.filter((o) => o.ok).length;
   const failed = outcomes.filter((o) => !o.ok);
   const busy = test.isPending || sendAll.isPending;
-  const preview = fillPlaceholders(html, recipientValues(toSend[0] ?? "info@acme.com"), true);
+  const preview = fillPlaceholders(html, recipientValues(toSend[0] ?? "john@example.com", emailUrl.trim()), true);
 
   return (
     <main className="mx-auto max-w-5xl px-4 py-10">
@@ -265,7 +269,7 @@ function Send() {
           2. Letter
         </h2>
         <Field id="subject" label="Subject" className="mt-4">
-          <input id="subject" className={field} maxLength={300} value={subject} placeholder="Quick question for {{company}}" onChange={(e) => setSubject(e.target.value)} />
+          <input id="subject" className={field} maxLength={300} value={subject} placeholder="A note for [[-Domain-]]" onChange={(e) => setSubject(e.target.value)} />
         </Field>
         <div className="mt-4 grid gap-4 md:grid-cols-2">
           <Field id="html" label="HTML letter">
@@ -288,11 +292,36 @@ function Send() {
             />
           </div>
         </div>
-        <p className="mt-3 text-xs text-muted-foreground">
-          Personalise with <code className="font-mono">{"{{company}}"}</code>, <code className="font-mono">{"{{domain}}"}</code>{" "}
-          and <code className="font-mono">{"{{email}}"}</code>. A plain-text copy is added automatically. Tip: include your
-          company address and a way to opt out.
-        </p>
+        <div className="mt-5 border-t border-border pt-5">
+          <h3 className="font-display text-base font-bold">Replacements</h3>
+          <p className="mt-1 text-sm text-muted-foreground">
+            Write these in the subject or the letter. Each one is swapped for the recipient's own value when
+            the email is sent.
+          </p>
+          <dl className="mt-3 grid gap-x-6 gap-y-2 text-sm sm:grid-cols-[auto_minmax(0,1fr)]">
+            {REPLACEMENTS.map((r) => (
+              <div key={r.tag} className="contents">
+                <dt className="font-mono font-semibold">{r.tag}</dt>
+                <dd className="text-muted-foreground">{r.meaning}</dd>
+              </div>
+            ))}
+          </dl>
+          <Field id="email-url" label="Value for [[-Email-URL-]]" className="mt-4">
+            <input
+              id="email-url"
+              className={field}
+              maxLength={2000}
+              value={emailUrl}
+              placeholder="https://yoursite.com/offer?e=[[-Email-]]"
+              onChange={(e) => setEmailUrl(e.target.value)}
+            />
+          </Field>
+          <p className="mt-2 text-xs text-muted-foreground">
+            A link or any identifier. It can include <code className="font-mono">[[-Email-]]</code> or{" "}
+            <code className="font-mono">[[-Domain-]]</code> to make it different for each recipient. A plain-text
+            copy of the letter is added automatically.
+          </p>
+        </div>
       </section>
 
       <section className="mt-6 border-2 border-foreground bg-card p-4 shadow-hard sm:p-6" aria-labelledby="recipients-heading">

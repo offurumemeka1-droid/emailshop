@@ -52,9 +52,9 @@ describe("verifier list", () => {
     expect(addToListText("a@acme.io", ["a@acme.io"])).toBe("a@acme.io");
   });
 
-  it("checks up to 10,000 emails at a time", () => {
-    expect(VERIFIER_LIMIT).toBe(10_000);
-    const many = Array.from({ length: 10_050 }, (_, i) => `p${i}@acme.io`).join("\n");
-    expect(emailsToCheck(many)).toHaveLength(10_000);
+  it("checks up to 100,000 emails at a time", () => {
+    expect(VERIFIER_LIMIT).toBe(100_000);
+    const many = Array.from({ length: 100_050 }, (_, i) => `p${i}@acme.io`).join("\n");
+    expect(emailsToCheck(many)).toHaveLength(100_000);
   });
 });

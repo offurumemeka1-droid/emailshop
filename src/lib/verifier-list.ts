@@ -1,7 +1,7 @@
 // Client-safe rules for the verifier's list: how many it takes and how extracted emails join it.
 import { parseEmailList } from "./emails";
 
-export const VERIFIER_LIMIT = 10_000;
+export const VERIFIER_LIMIT = 100_000;
 const STORAGE_KEY = "email-shop-verifier-list";
 
 /** Adds emails that aren't in the list yet, keeping what is already there and its order. */

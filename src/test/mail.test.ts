@@ -41,6 +41,17 @@ describe("sender: personalisation", () => {
     expect(fillPlaceholders("{{x}}", { x: "<b>" }, true)).toBe("&lt;b&gt;");
   });
 
+  it("replaces [[-Email-]], [[-Domain-]] and [[-Email-URL-]] for each recipient", () => {
+    const values = recipientValues("john@example.com", "https://app.io/open?u=[[-Email-]]");
+    expect(fillPlaceholders("Dear [[-Email-]],\nDomain Name: [[-Domain-]]", values, false)).toBe(
+      "Dear john@example.com,\nDomain Name: example.com",
+    );
+    expect(fillPlaceholders('<a href="[[-Email-URL-]]">Open</a>', values, true)).toBe(
+      '<a href="https://app.io/open?u=john@example.com">Open</a>',
+    );
+    expect(fillPlaceholders("[[-email-url-]]", recipientValues("john@example.com", "ID-77"), false)).toBe("ID-77");
+  });
+
   it("keeps link addresses in the plain-text copy", () => {
     expect(htmlToText('<p>Go <a href="https://x.io">here</a></p>')).toBe("Go here (https://x.io)");
   });

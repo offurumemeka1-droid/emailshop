@@ -23,6 +23,8 @@ export type SmtpSettings = z.infer<typeof smtpSchema>;
 export const letterSchema = z.object({
   subject: z.string().trim().min(1).max(300).refine(noBreaks),
   html: z.string().min(1).max(200_000),
+  /** What [[-Email-URL-]] turns into; may itself hold [[-Email-]] or [[-Domain-]]. */
+  emailUrl: z.string().trim().max(2000).refine(noBreaks).default(""),
 });
 export type Letter = z.infer<typeof letterSchema>;
 
@@ -40,17 +42,30 @@ export const EMPTY_SMTP: SmtpSettings = {
 /** The usual port for each kind of connection. */
 export const PORT_FOR: Record<SmtpSettings["security"], number> = { ssl: 465, starttls: 587, none: 2525 };
 
-/** Values a letter can drop in per recipient: {{email}}, {{domain}}, {{company}}. */
-export function recipientValues(email: string): Record<string, string> {
+/** The replacements shown on the Sender, in the order they are listed there. */
+export const REPLACEMENTS = [
+  { tag: "[[-Email-]]", meaning: "Recipient's email address" },
+  { tag: "[[-Domain-]]", meaning: "Recipient's domain name" },
+  { tag: "[[-Email-URL-]]", meaning: "The link or identifier you set below" },
+] as const;
+
+/**
+ * Values a letter can drop in per recipient: [[-Email-]], [[-Domain-]], [[-Email-URL-]]
+ * (also written {{email}}, {{domain}}, {{company}}). `emailUrl` is the sender's own link or
+ * identifier and may itself hold [[-Email-]] or [[-Domain-]].
+ */
+export function recipientValues(email: string, emailUrl = ""): Record<string, string> {
   const domain = email.split("@")[1] ?? "";
   const first = domain.split(".")[0] ?? "";
   const company = first ? first.charAt(0).toUpperCase() + first.slice(1) : "";
-  return { email, domain, company };
+  const base = { email, domain, company };
+  return { ...base, "email-url": fillPlaceholders(emailUrl, base, false) };
 }
 
+/** Fills [[-Name-]] and {{name}} placeholders; names are not case-sensitive, unknown ones are left as written. */
 export function fillPlaceholders(text: string, values: Record<string, string>, escape: boolean): string {
-  return text.replace(/\{\{\s*(\w+)\s*\}\}/g, (match, key: string) => {
-    const value = values[key.toLowerCase()];
+  return text.replace(/\[\[-\s*([\w-]+?)\s*-\]\]|\{\{\s*(\w+)\s*\}\}/g, (match, a?: string, b?: string) => {
+    const value = values[(a ?? b ?? "").toLowerCase()];
     if (value === undefined) return match;
     return escape ? escapeHtml(value) : value;
   });

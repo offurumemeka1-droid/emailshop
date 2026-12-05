@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { useMutation } from "@tanstack/react-query";
 import { useServerFn } from "@tanstack/react-start";
@@ -88,7 +88,7 @@ function Verify() {
     if (loaded) writeVerifierText(text);
   }, [loaded, text]);
 
-  const list = parseEmailList(text);
+  const list = useMemo(() => parseEmailList(text), [text]);
 
   const run = useMutation({
     mutationFn: async () => {
@@ -105,7 +105,7 @@ function Verify() {
             next += BATCH;
             const batch = await verify({ data: { emails: emails.slice(start, start + BATCH) } });
             all.push(...batch);
-            setResults((prev) => [...prev, ...batch]);
+            setResults(all.slice());
           }
         }),
       );
@@ -122,7 +122,12 @@ function Verify() {
     onError: () => toast.error("Checking stopped partway. Please try again."),
   });
 
-  const counts = (status: VerifyStatus) => results.filter((r) => r.status === status).length;
+  const tally = useMemo(() => {
+    const t: Record<VerifyStatus, number> = { valid: 0, risky: 0, invalid: 0, unknown: 0 };
+    for (const r of results) t[r.status] += 1;
+    return t;
+  }, [results]);
+  const counts = (status: VerifyStatus) => tally[status];
 
   return (
     <main className="mx-auto max-w-5xl px-4 py-10">
@@ -162,8 +167,8 @@ function Verify() {
             {list.length === 0
               ? `One per line, or separated by commas. Up to ${MAX_EMAILS.toLocaleString("en-US")} at a time. Extracted emails are added here automatically.`
               : list.length > MAX_EMAILS
-                ? `${list.length} addresses pasted — only the first ${MAX_EMAILS.toLocaleString("en-US")} will be checked.`
-                : `${list.length} ${list.length === 1 ? "address" : "addresses"} ready.`}
+                ? `${list.length.toLocaleString("en-US")} addresses pasted — only the first ${MAX_EMAILS.toLocaleString("en-US")} will be checked.`
+                : `${list.length.toLocaleString("en-US")} ${list.length === 1 ? "address" : "addresses"} ready.`}
           </p>
           <div className="flex flex-wrap gap-2">
             {list.length > 0 && (

@@ -62,6 +62,7 @@ export type Database = {
           countries: string[]
           countries_done: number
           created_at: string
+          dismissed: boolean
           finished_at: string | null
           id: string
           keyword: string
@@ -79,6 +80,7 @@ export type Database = {
           countries: string[]
           countries_done?: number
           created_at?: string
+          dismissed?: boolean
           finished_at?: string | null
           id?: string
           keyword: string
@@ -95,6 +97,7 @@ export type Database = {
           countries?: string[]
           countries_done?: number
           created_at?: string
+          dismissed?: boolean
           finished_at?: string | null
           id?: string
           keyword?: string

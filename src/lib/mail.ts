@@ -1,7 +1,7 @@
 // Client-safe rules for the Sender: settings shape, placeholders, plain-text fallback and the MIME message.
 import { z } from "zod";
 
-export const SENDER_LIMIT = 10_000;
+export const SENDER_LIMIT = 100_000;
 /** Recipients sent over one SMTP connection per server call. */
 export const SEND_BATCH = 10;
 export const PAUSE_CHOICES = [0, 1, 3, 5] as const;

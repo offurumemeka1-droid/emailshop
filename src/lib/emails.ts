@@ -71,6 +71,16 @@ export function parseEmailList(text: string): string[] {
   return [...out];
 }
 
+/** Picks the valid addresses out of a CSV (or any text) file, whatever its columns, header or separator. */
+export function emailsFromCsv(text: string): string[] {
+  const out = new Set<string>();
+  for (const part of text.split(/[\s,;|<>"'()]+/)) {
+    const value = part.trim().toLowerCase().replace(/^mailto:/, "").replace(/\.+$/, "");
+    if (value.includes("@") && isValidEmailSyntax(value)) out.add(value);
+  }
+  return [...out];
+}
+
 export function toCsv(rows: string[][]): string {
   return rows.map((r) => r.map((c) => `"${c.replace(/"/g, '""')}"`).join(",")).join("\n");
 }

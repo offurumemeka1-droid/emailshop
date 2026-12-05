@@ -5,7 +5,7 @@ import { useServerFn } from "@tanstack/react-start";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { downloadText } from "@/lib/download";
-import { isValidEmailSyntax, parseEmailList, toCsv } from "@/lib/emails";
+import { emailsFromCsv, isValidEmailSyntax, parseEmailList, toCsv } from "@/lib/emails";
 import {
   EMPTY_SMTP,
   fillPlaceholders,
@@ -55,6 +55,8 @@ const SECURITY_LABEL: Record<SmtpSettings["security"], string> = {
   none: "None",
 };
 
+const MAX_IMPORT_BYTES = 10 * 1024 * 1024;
+
 type Outcome = { email: string; ok: boolean; error?: string };
 
 function Send() {
@@ -70,6 +72,32 @@ function Send() {
   const [outcomes, setOutcomes] = useState<Outcome[]>([]);
   const [total, setTotal] = useState(0);
   const stopRef = useRef(false);
+  const fileRef = useRef<HTMLInputElement>(null);
+
+  /** Reads a CSV file the visitor picked and adds its addresses to the recipients. */
+  const importCsv = async (file: File) => {
+    if (file.size > MAX_IMPORT_BYTES) {
+      toast.error("That file is too big. Please use a file under 10 MB.");
+      return;
+    }
+    try {
+      const found = emailsFromCsv(await file.text());
+      if (found.length === 0) {
+        toast.error("No email addresses were found in that file.");
+        return;
+      }
+      const before = new Set(parseEmailList(recipientText));
+      const added = found.filter((e) => !before.has(e)).length;
+      setRecipientText((prev) => addToListText(prev, found));
+      toast.success(
+        added === 0
+          ? "Every address in that file is already in the list."
+          : `Added ${added.toLocaleString("en-US")} ${added === 1 ? "address" : "addresses"} from ${file.name}.`,
+      );
+    } catch {
+      toast.error("That file couldn't be read. Please try another one.");
+    }
+  };
 
   useEffect(() => {
     const saved = readSmtp();
@@ -288,6 +316,22 @@ function Send() {
               : `${recipients.length} ${recipients.length === 1 ? "address" : "addresses"} ready.`}
           </p>
           <div className="flex flex-wrap gap-2">
+            <input
+              ref={fileRef}
+              type="file"
+              accept=".csv,.txt,text/csv,text/plain"
+              aria-label="CSV file to import"
+              className="sr-only"
+              tabIndex={-1}
+              onChange={(e) => {
+                const file = e.target.files?.[0];
+                e.target.value = "";
+                if (file) void importCsv(file);
+              }}
+            />
+            <Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => fileRef.current?.click()}>
+              Import CSV
+            </Button>
             <Button
               type="button"
               size="sm"

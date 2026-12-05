@@ -7,3 +7,4 @@
 - [x] Verify emails automatically during extraction; emails stay on the page; completed run removed after CSV download
 - [x] Search through the owner's own Firecrawl connection
 - [x] One box for all extracted emails; extracted emails join the verifier list automatically; verifier limit 10,000
+- [x] Sender: import a CSV file into the recipient list

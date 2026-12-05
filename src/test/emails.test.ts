@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { extractEmails, isBlockedProvider } from "@/lib/emails";
+import { emailsFromCsv, extractEmails, isBlockedProvider } from "@/lib/emails";
 
 describe("extraction rule: no Gmail or Outlook addresses", () => {
   it("leaves Gmail and Outlook addresses out and keeps the rest", () => {
@@ -24,5 +24,19 @@ describe("extraction rule: no Gmail or Outlook addresses", () => {
     const html = '<a href="mailto:info&#64;shop.co">x</a> logo@2x.png hi [at] farm [dot] org';
 
     expect(extractEmails(html).emails).toEqual(["info@shop.co", "hi@farm.org"]);
+  });
+});
+
+describe("sender rule: importing a CSV file adds its email addresses", () => {
+  it("takes the addresses from any column and skips headers, other cells and repeats", () => {
+    const csv = [
+      "Email,Check,Country",
+      '"Sales@Acme.io","Valid","Kenya"',
+      "team@studio.dev;Risky;Ghana",
+      "Kenya,not-an-email,sales@acme.io",
+      "Jane <mailto:jane@farm.org>",
+    ].join("\r\n");
+
+    expect(emailsFromCsv(csv)).toEqual(["sales@acme.io", "team@studio.dev", "jane@farm.org"]);
   });
 });

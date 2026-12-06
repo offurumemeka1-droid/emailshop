@@ -1,3 +1,4 @@
+
 // Browser-only storage for the email draft.
 // SMTP credentials are no longer stored.
 
@@ -16,11 +17,12 @@ export type Draft = {
   text?: string;
 };
 
+/**
+ * Read the saved email draft from browser storage.
+ */
 export function readDraft(): Draft | null {
   try {
-    const raw = window.localStorage.getItem(
-      DRAFT_KEY,
-    );
+    const raw = window.localStorage.getItem(DRAFT_KEY);
 
     return raw
       ? (JSON.parse(raw) as Draft)
@@ -30,6 +32,10 @@ export function readDraft(): Draft | null {
   }
 }
 
+/**
+ * Save the email draft.
+ * Also removes previously stored SMTP credentials.
+ */
 export function writeDraft(draft: Draft): void {
   try {
     window.localStorage.setItem(
@@ -37,13 +43,21 @@ export function writeDraft(draft: Draft): void {
       JSON.stringify(draft),
     );
 
-    // Remove any previously saved SMTP credentials.
     window.localStorage.removeItem(SMTP_KEY);
   } catch {
     // Storage may be unavailable.
   }
 }
 
+/**
+ * Add verified email addresses to the Send page.
+ *
+ * - Preserves the existing draft.
+ * - Removes duplicate addresses.
+ * - Normalizes addresses to lowercase.
+ * - Enforces the Sender recipient limit.
+ * - Uses real newline characters between addresses.
+ */
 export function addRecipientsToSender(
   emails: string[],
 ): void {
@@ -56,7 +70,7 @@ export function addRecipientsToSender(
 
   const capped = parseEmailList(updated)
     .slice(0, SENDER_LIMIT)
-    .join("\\n");
+    .join("\n");
 
   writeDraft({
     subject: current?.subject ?? "",

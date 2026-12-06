@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 
+import { parseDuckDuckGoPage } from "@/lib/ddg";
 import { emailsFromCsv, extractEmails, isBlockedProvider } from "@/lib/emails";
 
 describe("extraction rule: no Gmail or Outlook addresses", () => {
@@ -38,5 +39,29 @@ describe("sender rule: importing a CSV file adds its email addresses", () => {
     ].join("\r\n");
 
     expect(emailsFromCsv(csv)).toEqual(["sales@acme.io", "team@studio.dev", "jane@farm.org"]);
+  });
+});
+
+describe("parseDuckDuckGoPage", () => {
+  it("reads the real addresses, skips adverts and finds the next page", () => {
+    const html = `
+      <a rel="nofollow" class="result__a" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fsmile.co.ke%2Fcontact&amp;rut=abc">Smile</a>
+      <a rel="nofollow" class="result__a" href="https://duckduckgo.com/y.js?ad_domain=x.com">Ad</a>
+      <a rel="nofollow" class="result__a" href="https://teeth.example/">Teeth</a>
+      <div class="nav-link"><form action="/html/" method="post">
+        <input type="submit" class='btn btn--alt' value="Next" />
+        <input type="hidden" name="q" value="dental clinic Kenya" />
+        <input type="hidden" name="s" value="10" />
+        <input type="hidden" name="vqd" value="4-123" />
+      </form></div>`;
+    const page = parseDuckDuckGoPage(html);
+    expect(page.urls).toEqual(["https://smile.co.ke/contact", "https://teeth.example/"]);
+    expect(page.next).toEqual({ q: "dental clinic Kenya", s: "10", vqd: "4-123" });
+    expect(page.blocked).toBe(false);
+  });
+
+  it("recognises the robot-check page", () => {
+    const page = parseDuckDuckGoPage('<div class="anomaly-modal__title">Unfortunately, bots use DuckDuckGo too.</div>');
+    expect(page).toEqual({ urls: [], next: null, blocked: true });
   });
 });

@@ -1,11 +1,12 @@
 import { supabaseAdmin } from "@/integrations/supabase/client.server";
 import { scanPageForEmails } from "./extract.server";
+import { SearchBlockedError, searchDuckDuckGo } from "./free-search.server";
 import { countryName, expandPlaces, placeLabel } from "./places";
 import { mergeRunEmails, type RunEmail } from "./runs";
 import { verifyEmailList } from "./verify.server";
 
 const FIRECRAWL = "https://connector-gateway.lovable.dev/firecrawl/v2";
-// The owner's own web-search connection, so searches don't draw on workspace credits.
+// The owner's own web-search connection (the fallback), so searches don't draw on workspace credits.
 const SEARCH_KEY_ENV = "FIRECRAWL_API_KEY_1";
 const MAX_RUNNING_PER_VISITOR = 3;
 
@@ -15,7 +16,7 @@ const SKIP_HOSTS =
 
 class SearchCreditError extends Error {}
 
-async function searchSites(keyword: string, country: string, limit: number) {
+async function searchFirecrawl(keyword: string, country: string, limit: number): Promise<string[]> {
   const lovableKey = process.env["LOVABLE_API_KEY"];
   const connectionKey = process.env[SEARCH_KEY_ENV];
   if (!lovableKey || !connectionKey) throw new Error("Web search is not connected");
@@ -48,12 +49,26 @@ async function searchSites(keyword: string, country: string, limit: number) {
     throw new Error(`Search failed [${res.status}]`);
   }
   const json = (await res.json()) as { data?: { web?: { url?: string }[] } };
+  return (json.data?.web ?? []).map((item) => item.url ?? "");
+}
+
+async function searchSites(keyword: string, country: string, limit: number) {
+  // Free search first; the owner's Firecrawl connection only steps in when DuckDuckGo refuses.
+  let links: string[];
+  try {
+    links = await searchDuckDuckGo(`${keyword} ${countryName(country)}`, limit);
+  } catch (error) {
+    if (!(error instanceof SearchBlockedError)) throw error;
+    console.error("DuckDuckGo refused the search; using the Firecrawl connection instead");
+    links = await searchFirecrawl(keyword, country, limit);
+  }
 
   const urls: string[] = [];
   const hosts: string[] = [];
-  for (const item of json.data?.web ?? []) {
+  for (const link of links) {
+    if (urls.length >= limit) break;
     try {
-      const url = new URL(item.url ?? "");
+      const url = new URL(link);
       const host = url.hostname.replace(/^www\./, "");
       if (!/^https?:$/.test(url.protocol) || SKIP_HOSTS.test(host) || hosts.includes(host)) continue;
       url.hash = "";

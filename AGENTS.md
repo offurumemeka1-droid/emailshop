@@ -30,7 +30,7 @@ use the editor.
 <!-- LOVABLE:END -->
 
 ## Project rules
-- Web search reads its connection key from the env var named in `SEARCH_KEY_ENV` (src/lib/jobs.server.ts), the owner's own Firecrawl connection, called through the connector gateway. Why: searches must not draw on workspace credits.
+- Website search tries the free DuckDuckGo search first (src/lib/free-search.server.ts, page parsing in src/lib/ddg.ts) and falls back to the owner's own Firecrawl connection (env var named in `SEARCH_KEY_ENV`, src/lib/jobs.server.ts, via the connector gateway) only when DuckDuckGo refuses. Why: searches should be free where possible and must never draw on workspace credits.
 - Emails are verified when a scanned page is recorded (`runPages` → `record_extraction_page` with statuses/reasons), never in a later pass. Why: lists and CSVs are labelled the moment they appear.
 - Download/removal rules for runs live in src/lib/runs.ts (client-safe, tested in src/test/runs.test.ts). Why: one place decides what a download contains and when a run is deleted.
 - The Extractor shows one box (src/components/email-box.tsx) fed by every search of the visitor; merging and which searches a download removes are decided in src/lib/runs.ts. Why: all extracted emails live in one list.

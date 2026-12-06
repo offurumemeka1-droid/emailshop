@@ -9,3 +9,4 @@
 - [x] One box for all extracted emails; extracted emails join the verifier list automatically; verifier limit 100,000
 - [x] Sender: import a CSV file into the recipient list
 - [x] Sender replacements: [[-Email-]], [[-Domain-]], [[-Email-URL-]] (value set on the Sender)
+- [x] Free DuckDuckGo website search (no key) first, own Firecrawl connection as fallback — DuckDuckGo refused every test request from the server so far

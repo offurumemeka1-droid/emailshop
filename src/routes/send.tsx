@@ -117,9 +117,11 @@ function Send() {
     }
     setLoaded(true);
   }, []);
+
   useEffect(() => {
     if (loaded) writeSmtp(remember ? smtp : null);
   }, [loaded, remember, smtp]);
+
   useEffect(() => {
     if (loaded) writeDraft({ subject, html, recipients: recipientText, emailUrl, text });
   }, [loaded, subject, html, recipientText, emailUrl, text]);
@@ -241,7 +243,19 @@ function Send() {
             </select>
           </Field>
           <Field id="smtp-port" label="Port">
-            <input id="smtp-port" type="number" inputMode="numeric" className={field} value={smtp.port} onChange={(e) => set("port", Number(e.target.value) || 0)} />
+            <input
+              id="smtp-port"
+              type="text"
+              inputMode="numeric"
+              pattern="[0-9]*"
+              className={field}
+              value={smtp.port === 0 ? "" : smtp.port}
+              placeholder="587"
+              onChange={(e) => {
+                const digits = e.target.value.replace(/\D/g, "");
+                set("port", digits === "" ? 0 : Number(digits));
+              }}
+            />
           </Field>
           <Field id="smtp-auth" label="Authentication">
             <select

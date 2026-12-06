@@ -212,6 +212,7 @@ export async function sendLetters(
           replyTo: s.replyTo,
           subject: fillPlaceholders(letter.subject, values, false),
           html: fillPlaceholders(letter.html, values, true),
+          text: fillPlaceholders(letter.text, values, false),
           messageId: `${id}@${domain}`,
           boundary: `es-${id}`,
           date: new Date(),

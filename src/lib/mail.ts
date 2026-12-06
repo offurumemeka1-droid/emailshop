@@ -20,12 +20,17 @@ export const smtpSchema = z.object({
 });
 export type SmtpSettings = z.infer<typeof smtpSchema>;
 
-export const letterSchema = z.object({
-  subject: z.string().trim().min(1).max(300).refine(noBreaks),
-  html: z.string().min(1).max(200_000),
-  /** What [[-Email-URL-]] turns into; may itself hold [[-Email-]] or [[-Domain-]]. */
-  emailUrl: z.string().trim().max(2000).refine(noBreaks).default(""),
-});
+export const letterSchema = z
+  .object({
+    subject: z.string().trim().min(1).max(300).refine(noBreaks),
+    /** The HTML letter; may be empty when a plain-text letter is written instead. */
+    html: z.string().max(200_000).default(""),
+    /** The sender's own plain-text letter; when empty, the plain-text copy is made from the HTML. */
+    text: z.string().max(200_000).default(""),
+    /** What [[-Email-URL-]] turns into; may itself hold [[-Email-]] or [[-Domain-]]. */
+    emailUrl: z.string().trim().max(2000).refine(noBreaks).default(""),
+  })
+  .refine((l) => l.html.trim() !== "" || l.text.trim() !== "", { path: ["html"] });
 export type Letter = z.infer<typeof letterSchema>;
 
 export const EMPTY_SMTP: SmtpSettings = {
@@ -40,7 +45,11 @@ export const EMPTY_SMTP: SmtpSettings = {
 };
 
 /** The usual port for each kind of connection. */
-export const PORT_FOR: Record<SmtpSettings["security"], number> = { ssl: 465, starttls: 587, none: 2525 };
+export const PORT_FOR: Record<SmtpSettings["security"], number> = {
+  ssl: 465,
+  starttls: 587,
+  none: 2525,
+};
 
 /** The replacements shown on the Sender, in the order they are listed there. */
 export const REPLACEMENTS = [
@@ -63,26 +72,40 @@ export function recipientValues(email: string, emailUrl = ""): Record<string, st
 }
 
 /** Fills [[-Name-]] and {{name}} placeholders; names are not case-sensitive, unknown ones are left as written. */
-export function fillPlaceholders(text: string, values: Record<string, string>, escape: boolean): string {
-  return text.replace(/\[\[-\s*([\w-]+?)\s*-\]\]|\{\{\s*(\w+)\s*\}\}/g, (match, a?: string, b?: string) => {
-    const value = values[(a ?? b ?? "").toLowerCase()];
-    if (value === undefined) return match;
-    return escape ? escapeHtml(value) : value;
-  });
+export function fillPlaceholders(
+  text: string,
+  values: Record<string, string>,
+  escape: boolean,
+): string {
+  return text.replace(
+    /\[\[-\s*([\w-]+?)\s*-\]\]|\{\{\s*(\w+)\s*\}\}/g,
+    (match, a?: string, b?: string) => {
+      const value = values[(a ?? b ?? "").toLowerCase()];
+      if (value === undefined) return match;
+      return escape ? escapeHtml(value) : value;
+    },
+  );
 }
 
 function escapeHtml(s: string): string {
-  return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+  return s
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
 }
 
 /** Readable plain-text version of an HTML letter, sent alongside it for mail apps that don't show HTML. */
 export function htmlToText(html: string): string {
   return html
     .replace(/<(script|style|head)[\s\S]*?<\/\1>/gi, "")
-    .replace(/<a\s[^>]*href=["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi, (_, href: string, label: string) => {
-      const text = label.replace(/<[^>]+>/g, "").trim();
-      return text && text !== href ? `${text} (${href})` : href;
-    })
+    .replace(
+      /<a\s[^>]*href=["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi,
+      (_, href: string, label: string) => {
+        const text = label.replace(/<[^>]+>/g, "").trim();
+        return text && text !== href ? `${text} (${href})` : href;
+      },
+    )
     .replace(/<br\s*\/?>/gi, "\n")
     .replace(/<\/(p|div|h[1-6]|li|tr|table|blockquote)>/gi, "\n\n")
     .replace(/<li[^>]*>/gi, "- ")
@@ -120,7 +143,9 @@ export function encodeHeader(value: string): string {
 function address(email: string, name?: string): string {
   if (!name) return `<${email}>`;
   const encoded = encodeHeader(name);
-  return encoded === name ? `"${name.replace(/["\\]/g, "\\$&")}" <${email}>` : `${encoded} <${email}>`;
+  return encoded === name
+    ? `"${name.replace(/["\\]/g, "\\$&")}" <${email}>`
+    : `${encoded} <${email}>`;
 }
 
 export type MimeInput = {
@@ -130,14 +155,20 @@ export type MimeInput = {
   replyTo: string;
   subject: string;
   html: string;
+  /** The sender's own plain text; when empty, the plain-text part is made from the HTML. */
+  text?: string;
   messageId: string;
   boundary: string;
   date: Date;
 };
 
-/** The full message (headers + HTML and plain-text parts) with SMTP dot-stuffing applied. */
+/**
+ * The full message with SMTP dot-stuffing applied: HTML and plain-text parts, or plain text alone
+ * when there is no HTML letter.
+ */
 export function buildMime(m: MimeInput): string {
-  const text = htmlToText(m.html);
+  const hasHtml = m.html.trim() !== "";
+  const text = (m.text ?? "").trim() !== "" ? (m.text ?? "") : htmlToText(m.html);
   const headers = [
     `From: ${address(m.fromEmail, m.fromName)}`,
     `To: <${m.to}>`,
@@ -146,10 +177,29 @@ export function buildMime(m: MimeInput): string {
     `Date: ${m.date.toUTCString()}`,
     `Message-ID: <${m.messageId}>`,
     "MIME-Version: 1.0",
-    `Content-Type: multipart/alternative; boundary="${m.boundary}"`,
   ];
+  if (!hasHtml) {
+    const plain = [
+      [
+        ...headers,
+        "Content-Type: text/plain; charset=UTF-8",
+        "Content-Transfer-Encoding: base64",
+      ].join("\r\n"),
+      "",
+      wrap76(base64Utf8(text)),
+      "",
+    ].join("\r\n");
+    return plain.replace(/^\./gm, "..");
+  }
+  headers.push(`Content-Type: multipart/alternative; boundary="${m.boundary}"`);
   const part = (type: string, body: string) =>
-    [`--${m.boundary}`, `Content-Type: ${type}; charset=UTF-8`, "Content-Transfer-Encoding: base64", "", wrap76(base64Utf8(body))].join("\r\n");
+    [
+      `--${m.boundary}`,
+      `Content-Type: ${type}; charset=UTF-8`,
+      "Content-Transfer-Encoding: base64",
+      "",
+      wrap76(base64Utf8(body)),
+    ].join("\r\n");
   const message = [
     headers.join("\r\n"),
     "",

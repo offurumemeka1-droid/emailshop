@@ -66,6 +66,7 @@ function Send() {
   const [subject, setSubject] = useState("");
   const [html, setHtml] = useState(SAMPLE_HTML);
   const [emailUrl, setEmailUrl] = useState("");
+  const [text, setText] = useState("");
   const [recipientText, setRecipientText] = useState("");
   const [testTo, setTestTo] = useState("");
   const [pause, setPause] = useState<(typeof PAUSE_CHOICES)[number]>(1);
@@ -109,7 +110,8 @@ function Send() {
     const draft = readDraft();
     if (draft) {
       setSubject(draft.subject);
-      setHtml(draft.html || SAMPLE_HTML);
+      setHtml(draft.html || (draft.text ? "" : SAMPLE_HTML));
+      setText(draft.text ?? "");
       setRecipientText(draft.recipients);
       setEmailUrl(draft.emailUrl ?? "");
     }
@@ -119,8 +121,8 @@ function Send() {
     if (loaded) writeSmtp(remember ? smtp : null);
   }, [loaded, remember, smtp]);
   useEffect(() => {
-    if (loaded) writeDraft({ subject, html, recipients: recipientText, emailUrl });
-  }, [loaded, subject, html, recipientText, emailUrl]);
+    if (loaded) writeDraft({ subject, html, recipients: recipientText, emailUrl, text });
+  }, [loaded, subject, html, recipientText, emailUrl, text]);
 
   const set = <K extends keyof SmtpSettings>(key: K, value: SmtpSettings[K]) =>
     setSmtp((prev) => ({ ...prev, [key]: value }));
@@ -142,7 +144,7 @@ function Send() {
       toast.error(`Please enter ${what[path] ?? "the mail server settings"}.`);
       return null;
     }
-    const l = letterSchema.safeParse({ subject, html, emailUrl });
+    const l = letterSchema.safeParse({ subject, html, emailUrl, text });
     if (!l.success) {
       const long = l.error.issues[0]?.path[0] === "emailUrl";
       toast.error(long ? "The [[-Email-URL-]] value is too long." : "Please write a subject and the letter.");
@@ -291,6 +293,20 @@ function Send() {
             />
           </div>
         </div>
+        <Field id="plain-text" label="Plain text letter" className="mt-4">
+          <textarea
+            id="plain-text"
+            rows={8}
+            value={text}
+            onChange={(e) => setText(e.target.value)}
+            placeholder={"Dear [[-Email-]],\n\nWrite your plain text letter here."}
+            className="w-full border-2 border-foreground bg-card p-3 font-mono text-sm outline-hidden placeholder:text-muted-foreground focus-visible:ring-3 focus-visible:ring-ring"
+          />
+        </Field>
+        <p className="mt-2 text-xs text-muted-foreground">
+          Sent as the plain-text version of the email. Leave the HTML letter empty to send plain text only;
+          leave this empty and a plain-text copy is made from the HTML letter.
+        </p>
         <Field id="email-url" label="Value for [[-Email-URL-]]" className="mt-4">
           <input
             id="email-url"

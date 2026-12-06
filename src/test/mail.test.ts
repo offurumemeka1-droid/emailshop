@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { buildMime, fillPlaceholders, htmlToText, recipientValues, smtpSchema, EMPTY_SMTP } from "@/lib/mail";
+import { buildMime, fillPlaceholders, htmlToText, letterSchema, recipientValues, smtpSchema, EMPTY_SMTP } from "@/lib/mail";
 
 const decode = (b64: string) => new TextDecoder().decode(Uint8Array.from(atob(b64.replace(/\s+/g, "")), (c) => c.charCodeAt(0)));
 
@@ -29,6 +29,40 @@ describe("sender: HTML letter with a plain-text copy", () => {
   it("encodes a non-English subject and names the sender", () => {
     expect(mime).toContain("Subject: =?UTF-8?B?");
     expect(mime).toContain('From: "Bidex Global" <hello@bidex.com>');
+  });
+});
+
+describe("sender: plain text letter", () => {
+  const base = {
+    fromEmail: "hello@bidex.com",
+    fromName: "Bidex Global",
+    to: "info@acme.io",
+    replyTo: "",
+    subject: "Offer",
+    messageId: "1@bidex.com",
+    boundary: "b1",
+    date: new Date("2026-12-03T00:00:00Z"),
+  };
+
+  it("uses the written plain text instead of a copy of the HTML", () => {
+    const mime = buildMime({ ...base, html: "<p>Hi <b>Acme</b></p>", text: "Hello Acme,\nplain version" });
+    const parts = mime.split("--b1");
+    expect(decode(parts.find((p) => p.includes("text/plain"))!.split("\r\n\r\n")[1]!)).toBe("Hello Acme,\nplain version");
+    expect(decode(parts.find((p) => p.includes("text/html"))!.split("\r\n\r\n")[1]!)).toBe("<p>Hi <b>Acme</b></p>");
+  });
+
+  it("sends plain text only when there is no HTML letter", () => {
+    const mime = buildMime({ ...base, html: "", text: "Just text" });
+    expect(mime).toContain("Content-Type: text/plain; charset=UTF-8");
+    expect(mime).not.toContain("multipart/alternative");
+    expect(mime).not.toContain("text/html");
+    expect(decode(mime.split("\r\n\r\n")[1]!)).toBe("Just text");
+  });
+
+  it("needs an HTML letter or a plain text letter", () => {
+    expect(letterSchema.safeParse({ subject: "Hi", html: "", text: "" }).success).toBe(false);
+    expect(letterSchema.safeParse({ subject: "Hi", html: "", text: "Just text" }).success).toBe(true);
+    expect(letterSchema.safeParse({ subject: "Hi", html: "<p>x</p>" }).success).toBe(true);
   });
 });
 

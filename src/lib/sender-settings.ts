@@ -6,7 +6,7 @@ import { addToListText } from "./verifier-list";
 const SMTP_KEY = "email-shop-smtp";
 const DRAFT_KEY = "email-shop-letter";
 
-export type Draft = { subject: string; html: string; recipients: string; emailUrl?: string };
+export type Draft = { subject: string; html: string; recipients: string; emailUrl?: string; text?: string };
 
 export function readSmtp(): SmtpSettings | null {
   try {
@@ -54,5 +54,6 @@ export function addRecipientsToSender(emails: string[]): void {
     html: current?.html ?? "",
     recipients: capped,
     emailUrl: current?.emailUrl ?? "",
+    text: current?.text ?? "",
   });
 }

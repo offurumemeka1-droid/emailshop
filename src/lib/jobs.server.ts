@@ -1,6 +1,6 @@
 import { supabaseAdmin } from "@/integrations/supabase/client.server";
 import { scanPageForEmails } from "./extract.server";
-import { SearchBlockedError, searchDuckDuckGo } from "./free-search.server";
+import { searchBrave, BraveKeyMissingError, BraveQuotaError } from "./brave-search.server";
 import { countryName, expandPlaces, placeLabel } from "./places";
 import { mergeRunEmails, type RunEmail } from "./runs";
 import { verifyEmailList } from "./verify.server";
@@ -53,14 +53,19 @@ async function searchFirecrawl(keyword: string, country: string, limit: number):
 }
 
 async function searchSites(keyword: string, country: string, limit: number) {
-  // Free search first; the owner's Firecrawl connection only steps in when DuckDuckGo refuses.
-  let links: string[];
+  let links: string[] = [];
+
   try {
-    links = await searchDuckDuckGo(`${keyword} ${countryName(country)}`, limit);
+    // 1. Primary search: Brave Search API using your key
+    links = await searchBrave(keyword, country, limit);
   } catch (error) {
-    if (!(error instanceof SearchBlockedError)) throw error;
-    console.error("DuckDuckGo refused the search; using the Firecrawl connection instead");
-    links = await searchFirecrawl(keyword, country, limit);
+    if (error instanceof BraveQuotaError || error instanceof BraveKeyMissingError) {
+      console.warn("Brave Search unavailable, falling back to Firecrawl:", error.message);
+      // 2. Fallback: Firecrawl
+      links = await searchFirecrawl(keyword, country, limit);
+    } else {
+      throw error;
+    }
   }
 
   const urls: string[] = [];

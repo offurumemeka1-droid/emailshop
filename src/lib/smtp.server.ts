@@ -172,20 +172,19 @@ export async function sendLetters(
     conn = new Connection(await open(s));
     await conn.expect([220]);
     const helloName = s.fromEmail.split("@")[1] ?? "localhost";
-    let ehlo = await conn.command(`EHLO ${helloName}`, [250]);
+    await conn.command(`EHLO ${helloName}`, [250]);
     if (s.security === "starttls") {
       await conn.command("STARTTLS", [220]);
       await conn.upgrade(s.host);
-      ehlo = await conn.command(`EHLO ${helloName}`, [250]);
+      await conn.command(`EHLO ${helloName}`, [250]);
     }
     if (s.username) {
-      const caps = ehlo.text.toUpperCase();
-      if (/AUTH[ =][^\n]*PLAIN/.test(caps) || !/AUTH[ =][^\n]*LOGIN/.test(caps)) {
-        await conn.command(`AUTH PLAIN ${b64(`\0${s.username}\0${s.password}`)}`, [235]);
-      } else {
+      if (s.authMethod === "login") {
         await conn.command("AUTH LOGIN", [334]);
         await conn.command(b64(s.username), [334]);
         await conn.command(b64(s.password), [235]);
+      } else {
+        await conn.command(`AUTH PLAIN ${b64(`\0${s.username}\0${s.password}`)}`, [235]);
       }
     }
   } catch (err) {

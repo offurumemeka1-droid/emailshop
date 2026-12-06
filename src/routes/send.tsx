@@ -219,7 +219,7 @@ function Send() {
           Find these in your email provider's settings. Your password is only used to sign in to your mail
           server while sending; Email Shop doesn't keep it.
         </p>
-        <div className="mt-4 grid gap-4 md:grid-cols-[2fr_1fr_1fr]">
+        <div className="mt-4 grid gap-4 md:grid-cols-3">
           <Field id="smtp-host" label="SMTP server">
             <input id="smtp-host" className={field} value={smtp.host} placeholder="smtp.yourprovider.com" onChange={(e) => set("host", e.target.value.trim())} />
           </Field>
@@ -243,10 +243,21 @@ function Send() {
           <Field id="smtp-port" label="Port">
             <input id="smtp-port" type="number" inputMode="numeric" className={field} value={smtp.port} onChange={(e) => set("port", Number(e.target.value) || 0)} />
           </Field>
+          <Field id="smtp-auth" label="Authentication">
+            <select
+              id="smtp-auth"
+              className={field}
+              value={smtp.authMethod}
+              onChange={(e) => set("authMethod", e.target.value as SmtpSettings["authMethod"])}
+            >
+              <option value="plain">PLAIN</option>
+              <option value="login">LOGIN</option>
+            </select>
+          </Field>
           <Field id="smtp-user" label="Username">
             <input id="smtp-user" autoComplete="off" className={field} value={smtp.username} placeholder="Usually your email address" onChange={(e) => set("username", e.target.value)} />
           </Field>
-          <Field id="smtp-pass" label="Password" className="md:col-span-2">
+          <Field id="smtp-pass" label="Password">
             <input id="smtp-pass" type="password" autoComplete="new-password" className={field} value={smtp.password} placeholder="Password or app password" onChange={(e) => set("password", e.target.value)} />
           </Field>
           <Field id="from-name" label="Sender name">

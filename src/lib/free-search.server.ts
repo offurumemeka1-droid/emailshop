@@ -1,4 +1,4 @@
-import { parseDuckDuckGoPage } from "./ddg";
+import { parseDuckDuckGoPage, type DuckDuckGoPage } from "./ddg";
 
 const DUCKDUCKGO = "https://html.duckduckgo.com/html/";
 const MAX_PAGES = 5;
@@ -20,7 +20,7 @@ export async function searchDuckDuckGo(query: string, limit: number): Promise<st
 
     let html: string | null = null;
     try {
-      const res = await fetch(DUCKDUCKGO, {
+      const res: Response = await fetch(DUCKDUCKGO, {
         method: "POST",
         signal: AbortSignal.timeout(Math.min(left, 8000)),
         headers: {
@@ -40,7 +40,7 @@ export async function searchDuckDuckGo(query: string, limit: number): Promise<st
       console.error(error);
     }
 
-    const parsed = html ? parseDuckDuckGoPage(html) : null;
+    const parsed: DuckDuckGoPage | null = html ? parseDuckDuckGoPage(html) : null;
     if (!parsed || parsed.blocked) {
       if (urls.length === 0) throw new SearchBlockedError("DuckDuckGo refused the search");
       break;

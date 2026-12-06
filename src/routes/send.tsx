@@ -13,7 +13,6 @@ import {
   PAUSE_CHOICES,
   PORT_FOR,
   recipientValues,
-  REPLACEMENTS,
   SEND_BATCH,
   SENDER_LIMIT,
   smtpSchema,
@@ -292,36 +291,15 @@ function Send() {
             />
           </div>
         </div>
-        <div className="mt-5 border-t border-border pt-5">
-          <h3 className="font-display text-base font-bold">Replacements</h3>
-          <p className="mt-1 text-sm text-muted-foreground">
-            Write these in the subject or the letter. Each one is swapped for the recipient's own value when
-            the email is sent.
-          </p>
-          <dl className="mt-3 grid gap-x-6 gap-y-2 text-sm sm:grid-cols-[auto_minmax(0,1fr)]">
-            {REPLACEMENTS.map((r) => (
-              <div key={r.tag} className="contents">
-                <dt className="font-mono font-semibold">{r.tag}</dt>
-                <dd className="text-muted-foreground">{r.meaning}</dd>
-              </div>
-            ))}
-          </dl>
-          <Field id="email-url" label="Value for [[-Email-URL-]]" className="mt-4">
-            <input
-              id="email-url"
-              className={field}
-              maxLength={2000}
-              value={emailUrl}
-              placeholder="https://yoursite.com/offer?e=[[-Email-]]"
-              onChange={(e) => setEmailUrl(e.target.value)}
-            />
-          </Field>
-          <p className="mt-2 text-xs text-muted-foreground">
-            A link or any identifier. It can include <code className="font-mono">[[-Email-]]</code> or{" "}
-            <code className="font-mono">[[-Domain-]]</code> to make it different for each recipient. A plain-text
-            copy of the letter is added automatically.
-          </p>
-        </div>
+        <Field id="email-url" label="Value for [[-Email-URL-]]" className="mt-4">
+          <input
+            id="email-url"
+            className={field}
+            maxLength={2000}
+            value={emailUrl}
+            onChange={(e) => setEmailUrl(e.target.value)}
+          />
+        </Field>
       </section>
 
       <section className="mt-6 border-2 border-foreground bg-card p-4 shadow-hard sm:p-6" aria-labelledby="recipients-heading">

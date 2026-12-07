@@ -257,17 +257,6 @@ function Send() {
               }}
             />
           </Field>
-          <Field id="smtp-auth" label="Authentication">
-            <select
-              id="smtp-auth"
-              className={field}
-              value={smtp.authMethod}
-              onChange={(e) => set("authMethod", e.target.value as SmtpSettings["authMethod"])}
-            >
-              <option value="plain">PLAIN</option>
-              <option value="login">LOGIN</option>
-            </select>
-          </Field>
           <Field id="smtp-user" label="Username">
             <input id="smtp-user" autoComplete="off" className={field} value={smtp.username} placeholder="Usually your email address" onChange={(e) => set("username", e.target.value)} />
           </Field>

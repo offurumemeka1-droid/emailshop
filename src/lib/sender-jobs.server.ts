@@ -50,7 +50,11 @@ export async function runSenderJobStep(): Promise<{ active: boolean; doneBatch: 
   if (!currentJob.smtp_password) {
     await supabaseAdmin
       .from("sender_jobs")
-      .update({ status: "failed", error_message: "SMTP password expired or missing.", updated_at: new Date().toISOString() })
+      .update({
+        status: "failed",
+        error_message: "SMTP password expired or missing.",
+        updated_at: new Date().toISOString(),
+      })
       .eq("id", currentJob.id);
     return { active: false, doneBatch: false };
   }

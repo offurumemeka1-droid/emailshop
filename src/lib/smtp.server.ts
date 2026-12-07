@@ -17,9 +17,10 @@ export class SmtpError extends Error {
   }
 }
 
-class Connection {
+export class Connection {
   private buffer = "";
   private lines: string[] = [];
+  private replies: Reply[] = [];
   private waiting: ((r: Reply | Error) => void) | null = null;
   private failure: Error | null = null;
   private socket: Sock;
@@ -54,28 +55,41 @@ class Connection {
 
   private feed(text: string) {
     this.buffer += text;
+    if (this.buffer.length > 65_536) {
+      this.fail(new Error("The mail server sent an oversized reply"));
+      this.socket.destroy();
+      return;
+    }
     let i: number;
     while ((i = this.buffer.indexOf("\n")) >= 0) {
       const line = this.buffer.slice(0, i).replace(/\r$/, "");
       this.buffer = this.buffer.slice(i + 1);
       this.lines.push(line);
+      if (this.lines.length > 100 || this.replies.length > 100) {
+        this.fail(new Error("The mail server sent an oversized reply"));
+        this.socket.destroy();
+        return;
+      }
       // "250-..." continues, "250 ..." ends a reply
       if (/^\d{3}(?: |$)/.test(line)) {
         const reply = { code: Number(line.slice(0, 3)), text: this.lines.map((l) => l.slice(4)).join("\n") };
         this.lines = [];
         const w = this.waiting;
         this.waiting = null;
-        w?.(reply);
+        if (w) w(reply);
+        else this.replies.push(reply);
       }
     }
   }
 
   read(): Promise<Reply> {
     if (this.failure) return Promise.reject(this.failure);
+    const queued = this.replies.shift();
+    if (queued) return Promise.resolve(queued);
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
-        this.waiting = null;
-        reject(new Error("The mail server took too long to answer"));
+        this.fail(new Error("The mail server took too long to answer"));
+        this.socket.destroy();
       }, TIMEOUT_MS);
       this.waiting = (r) => {
         clearTimeout(timer);
@@ -86,8 +100,9 @@ class Connection {
   }
 
   async command(line: string, expect: number[]): Promise<Reply> {
+    const reply = this.expect(expect);
     this.socket.write(`${line}\r\n`);
-    return this.expect(expect);
+    return reply;
   }
 
   async expect(codes: number[]): Promise<Reply> {
@@ -104,8 +119,20 @@ class Connection {
     const plain = this.socket;
     this.detach(plain);
     const secure = await new Promise<tls.TLSSocket>((resolve, reject) => {
-      const s = tls.connect({ socket: plain as net.Socket, servername: host }, () => resolve(s));
-      s.once("error", reject);
+      const timer = setTimeout(() => {
+        s.destroy();
+        reject(new Error("Secure connection timed out"));
+      }, TIMEOUT_MS);
+      const failed = (err: Error) => {
+        clearTimeout(timer);
+        reject(err);
+      };
+      const s = tls.connect({ socket: plain as net.Socket, servername: host }, () => {
+        clearTimeout(timer);
+        s.off("error", failed);
+        resolve(s);
+      });
+      s.once("error", failed);
     });
     this.socket = secure;
     this.attach(secure);
@@ -114,13 +141,16 @@ class Connection {
   close() {
     this.detach(this.socket);
     this.socket.on("error", () => {});
-    this.socket.end();
+    this.socket.destroy();
   }
 }
 
 function open(s: SmtpSettings): Promise<Sock> {
   return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error("Couldn't reach the mail server")), TIMEOUT_MS);
+    const timer = setTimeout(() => {
+      sock.destroy();
+      reject(new Error("Couldn't reach the mail server"));
+    }, TIMEOUT_MS);
     const done = (sock: Sock) => {
       clearTimeout(timer);
       sock.off("error", fail);
@@ -145,7 +175,9 @@ export function friendlyError(err: unknown): string {
   if (err instanceof SmtpError) {
     if (err.code === 535 || err.code === 534) return "The mail server rejected the username or password.";
     if (err.code === 530) return "The mail server needs a username and password, or a secure connection.";
-    return `The mail server refused: ${err.message.split("\n")[0]?.slice(0, 160) ?? err.code}`;
+    if (err.code === 550 || err.code === 551 || err.code === 553) return "The mail server rejected the sender or recipient address.";
+    if (err.code === 452 || err.code === 421) return "The mail server is temporarily unavailable or its sending limit was reached.";
+    return `The mail server refused the request (SMTP ${err.code}).`;
   }
   const msg = err instanceof Error ? err.message : "";
   if (/ENOTFOUND|getaddrinfo|EAI_AGAIN/i.test(msg)) return "That mail server address couldn't be found.";
@@ -172,23 +204,25 @@ export async function sendLetters(
     conn = new Connection(await open(s));
     await conn.expect([220]);
     const helloName = s.fromEmail.split("@")[1] ?? "localhost";
-    await conn.command(`EHLO ${helloName}`, [250]);
+    let hello = await conn.command(`EHLO ${helloName}`, [250]);
     if (s.security === "starttls") {
       await conn.command("STARTTLS", [220]);
       await conn.upgrade(s.host);
-      await conn.command(`EHLO ${helloName}`, [250]);
+      hello = await conn.command(`EHLO ${helloName}`, [250]);
     }
     if (s.username) {
-      if (s.authMethod === "login") {
+      const methods = hello.text.match(/^AUTH[= ](.+)$/im)?.[1]?.toUpperCase().split(/\s+/) ?? [];
+      if (!methods.includes("PLAIN") && methods.includes("LOGIN")) {
         await conn.command("AUTH LOGIN", [334]);
         await conn.command(b64(s.username), [334]);
         await conn.command(b64(s.password), [235]);
       } else {
-        await conn.command(`AUTH PLAIN ${b64(`\0${s.username}\0${s.password}`)}`, [235]);
+        const credentials = b64(`\0${s.username}\0${s.password}`);
+        const auth = await conn.command(`AUTH PLAIN ${credentials}`, [235, 334]);
+        if (auth.code === 334) await conn.command(credentials, [235]);
       }
     }
   } catch (err) {
-    console.error("smtp connect failed", err);
     conn?.close();
     return { results: [], error: friendlyError(err) };
   }
@@ -227,7 +261,13 @@ export async function sendLetters(
         conn.close();
         return { results };
       }
-      await conn.command("RSET", [250]).catch(() => {});
+      try {
+        await conn.command("RSET", [250]);
+      } catch (resetError) {
+        for (const rest of recipients.slice(i + 1)) results.push({ email: rest, ok: false, error: friendlyError(resetError) });
+        conn.close();
+        return { results };
+      }
     }
   }
   await conn.command("QUIT", [221]).catch(() => {});

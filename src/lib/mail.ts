@@ -16,8 +16,8 @@ export const smtpSchema = z.object({
   username: z.string().max(320).refine(noBreaks),
   password: z.string().max(1024).refine(noBreaks),
   fromName: z.string().trim().max(120).refine(noBreaks),
-  fromEmail: z.email().max(320),
-  replyTo: z.union([z.email().max(320), z.literal("")]),
+  fromEmail: z.email().trim().max(254),
+  replyTo: z.union([z.email().trim().max(254), z.literal("")]),
 });
 export type SmtpSettings = z.infer<typeof smtpSchema>;
 
@@ -80,7 +80,7 @@ export function fillPlaceholders(
   escape: boolean,
 ): string {
   return text.replace(
-    /\[\[-\s*([\w-]+?)\s*-\]\]|\{\{\s*(\w+)\s*\}\}/g,
+    /\[\[-\s*([\w-]+?)\s*-\]\]|\{\{\s*([\w-]+)\s*\}\}/g,
     (match, a?: string, b?: string) => {
       const value = values[(a ?? b ?? "").toLowerCase()];
       if (value === undefined) return match;

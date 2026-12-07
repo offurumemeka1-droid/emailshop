@@ -10,3 +10,4 @@
 - [x] Sender: import a CSV file into the recipient list
 - [x] Sender replacements: [[-Email-]], [[-Domain-]], [[-Email-URL-]] (value set on the Sender)
 - [x] Free DuckDuckGo website search (no key) first, own Firecrawl connection as fallback — DuckDuckGo refused every test request from the server so far
+- [ ] Sender and SMTP connection audit: fix reply handling/timeouts, validation, saved drafts, stopping and reports; test the sending flow

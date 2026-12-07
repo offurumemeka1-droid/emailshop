@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { createFileRoute } from "@tanstack/react-router";
 import { useMutation } from "@tanstack/react-query";
 import { useServerFn } from "@tanstack/react-start";
@@ -13,14 +13,14 @@ import {
   PAUSE_CHOICES,
   PORT_FOR,
   recipientValues,
-  SEND_BATCH,
   SENDER_LIMIT,
   smtpSchema,
   type SmtpSettings,
 } from "@/lib/mail";
 import { sendLetterBatch } from "@/lib/sender.functions";
-import { readDraft, readSmtp, writeDraft, writeSmtp } from "@/lib/sender-settings";
-import { addToListText, readVerifierText } from "@/lib/verifier-list";
+import { readDraft, readSmtp, readVerifiedRecipients, writeDraft, writeSmtp } from "@/lib/sender-settings";
+import { addToListText } from "@/lib/verifier-list";
+import { runSenderQueue } from "@/lib/sender-queue";
 
 const TITLE = "Email sender — Email Shop";
 const DESCRIPTION =
@@ -88,9 +88,12 @@ function Send() {
         toast.error("No email addresses were found in that file.");
         return;
       }
-      const before = new Set(parseEmailList(recipientText));
-      const added = found.filter((e) => !before.has(e)).length;
-      setRecipientText((prev) => addToListText(prev, found));
+      const before = new Set(parseEmailList(recipientText).filter(isValidEmailSyntax));
+      const fresh = found.filter((e) => !before.has(e));
+      const accepted = fresh.slice(0, Math.max(0, SENDER_LIMIT - before.size));
+      const added = accepted.length;
+      setRecipientText((prev) => addToListText(prev, accepted));
+      if (accepted.length < fresh.length) toast.warning("The list has reached its 100,000-address limit; extra addresses weren't added.");
       toast.success(
         added === 0
           ? "Every address in that file is already in the list."
@@ -110,12 +113,13 @@ function Send() {
     const draft = readDraft();
     if (draft) {
       setSubject(draft.subject);
-      setHtml(draft.html || (draft.text ? "" : SAMPLE_HTML));
+      setHtml(draft.html);
       setText(draft.text ?? "");
       setRecipientText(draft.recipients);
       setEmailUrl(draft.emailUrl ?? "");
     }
     setLoaded(true);
+    return () => { stopRef.current = true; };
   }, []);
 
   useEffect(() => {
@@ -129,7 +133,7 @@ function Send() {
   const set = <K extends keyof SmtpSettings>(key: K, value: SmtpSettings[K]) =>
     setSmtp((prev) => ({ ...prev, [key]: value }));
 
-  const recipients = parseEmailList(recipientText).filter(isValidEmailSyntax);
+  const recipients = useMemo(() => parseEmailList(recipientText).filter(isValidEmailSyntax), [recipientText]);
   const toSend = recipients.slice(0, SENDER_LIMIT);
 
   /** Checks the settings and letter, telling the visitor what's missing. */
@@ -179,27 +183,31 @@ function Send() {
       stopRef.current = false;
       setOutcomes([]);
       setTotal(toSend.length);
-      for (let i = 0; i < toSend.length; i += SEND_BATCH) {
-        if (stopRef.current) break;
-        if (i > 0 && pause > 0) await new Promise((r) => setTimeout(r, pause * 1000));
-        const res = await sendBatch({
-          data: { ...input, recipients: toSend.slice(i, i + SEND_BATCH), pauseMs: pause * 1000 },
-        });
-        if (res.error) {
-          toast.error(res.error);
-          return;
-        }
-        setOutcomes((prev) => [...prev, ...res.results]);
-      }
-      toast.success(stopRef.current ? "Sending stopped." : "All done.");
+      let failures = 0;
+      const status = await runSenderQueue({
+        recipients: toSend,
+        pauseMs: pause * 1000,
+        stopped: () => stopRef.current,
+        send: (batch) => sendBatch({ data: { ...input, recipients: batch, pauseMs: pause * 1000 } }),
+        record: (results) => {
+          failures += results.filter((r) => !r.ok).length;
+          setOutcomes((prev) => [...prev, ...results]);
+        },
+      });
+      if (status === "stopped") toast.info("Sending stopped.");
+      else if (status === "failed" || failures > 0) toast.error("Some emails weren't sent. Check the sending report.");
+      else toast.success("All done.");
     },
-    onError: () => toast.error("Sending stopped partway. Please try again."),
+    onError: () => toast.error("Sending interrupted. Delivery of the last group couldn't be confirmed; check your mail server before retrying."),
   });
 
-  const sent = outcomes.filter((o) => o.ok).length;
-  const failed = outcomes.filter((o) => !o.ok);
+  const failed = useMemo(() => outcomes.filter((o) => !o.ok), [outcomes]);
+  const sent = outcomes.length - failed.length;
   const busy = test.isPending || sendAll.isPending;
-  const preview = fillPlaceholders(html, recipientValues(toSend[0] ?? "john@example.com", emailUrl.trim()), true);
+  const previewValues = recipientValues(toSend[0] ?? "john@example.com", emailUrl.trim());
+  const preview = html.trim()
+    ? fillPlaceholders(html, previewValues, true)
+    : `<pre style="white-space:pre-wrap;overflow-wrap:anywhere">${fillPlaceholders("{{letter}}", { letter: fillPlaceholders(text, previewValues, false) }, true)}</pre>`;
 
   return (
     <main className="mx-auto max-w-5xl px-4 py-10">
@@ -213,13 +221,14 @@ function Send() {
         </p>
       </section>
 
+      <fieldset disabled={busy} className="contents">
       <section className="mt-8 border-2 border-foreground bg-card p-4 shadow-hard sm:p-6" aria-labelledby="smtp-heading">
         <h2 id="smtp-heading" className="font-display text-xl font-bold">
           1. Mail server (SMTP)
         </h2>
         <p className="mt-1 text-sm text-muted-foreground">
           Find these in your email provider's settings. Your password is only used to sign in to your mail
-          server while sending; Email Shop doesn't keep it.
+          server while sending; it is saved on this device only if you choose to remember these settings.
         </p>
         <div className="mt-4 grid gap-4 md:grid-cols-3">
           <Field id="smtp-host" label="SMTP server">
@@ -303,7 +312,7 @@ function Send() {
               title="Letter preview"
               sandbox=""
               srcDoc={preview}
-              className="h-[calc(100%-1.75rem)] min-h-80 w-full border-2 border-foreground bg-white"
+              className="min-h-80 w-full border-2 border-foreground bg-card"
             />
           </div>
         </div>
@@ -331,6 +340,7 @@ function Send() {
           />
         </Field>
       </section>
+      </fieldset>
 
       <section className="mt-6 border-2 border-foreground bg-card p-4 shadow-hard sm:p-6" aria-labelledby="recipients-heading">
         <h2 id="recipients-heading" className="font-display text-xl font-bold">
@@ -339,6 +349,7 @@ function Send() {
         <Field id="recipients" label="Send to" className="mt-4">
           <textarea
             id="recipients"
+            disabled={busy}
             rows={6}
             value={recipientText}
             onChange={(e) => setRecipientText(e.target.value)}
@@ -375,12 +386,12 @@ function Send() {
               variant="outline"
               disabled={busy}
               onClick={() => {
-                const list = parseEmailList(readVerifierText());
-                if (list.length === 0) toast.error("The verifier list is empty.");
+                const list = readVerifiedRecipients();
+                if (list.length === 0) toast.error("Verify emails first to add valid addresses here.");
                 else setRecipientText((prev) => addToListText(prev, list));
               }}
             >
-              Add verifier list
+              Add verified emails
             </Button>
             {recipientText && (
               <Button type="button" size="sm" variant="ghost" disabled={busy} onClick={() => setRecipientText("")}>
@@ -394,9 +405,11 @@ function Send() {
           <legend className="mb-1.5 text-sm font-semibold">Pause between emails (seconds)</legend>
           <div className="flex gap-2">
             {PAUSE_CHOICES.map((n) => (
-              <button
+              <Button
                 key={n}
                 type="button"
+                variant="outline"
+                disabled={busy}
                 aria-pressed={pause === n}
                 onClick={() => setPause(n)}
                 className={`h-9 min-w-12 border-2 border-foreground px-2 font-mono text-sm font-semibold ${
@@ -404,7 +417,7 @@ function Send() {
                 }`}
               >
                 {n}
-              </button>
+              </Button>
             ))}
           </div>
         </fieldset>
@@ -412,7 +425,7 @@ function Send() {
         <div className="mt-6 grid gap-4 border-t border-border pt-5 md:grid-cols-[minmax(0,1fr)_auto] md:items-end">
           <div className="flex flex-wrap items-end gap-2">
             <Field id="test-to" label="Send a test to" className="min-w-0 grow">
-              <input id="test-to" type="email" className={field} value={testTo} placeholder="you@yourcompany.com" onChange={(e) => setTestTo(e.target.value)} />
+              <input id="test-to" disabled={busy} type="email" className={field} value={testTo} placeholder="you@yourcompany.com" onChange={(e) => setTestTo(e.target.value)} />
             </Field>
             <Button type="button" size="lg" variant="outline" disabled={busy} onClick={() => test.mutate()}>
               {test.isPending ? "Sending test…" : "Send test"}

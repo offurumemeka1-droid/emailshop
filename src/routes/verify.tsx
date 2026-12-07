@@ -1,11 +1,17 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { useMutation } from "@tanstack/react-query";
 import { useServerFn } from "@tanstack/react-start";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { downloadText } from "@/lib/download";
-import { parseEmailList, toCsv, type VerifyResult, type VerifyStatus } from "@/lib/emails";
+import {
+  emailsFromCsv,
+  parseEmailList,
+  toCsv,
+  type VerifyResult,
+  type VerifyStatus,
+} from "@/lib/emails";
 import { useOwnerKey } from "@/hooks/use-owner-key";
 import { getAllExtractedEmails } from "@/lib/jobs.functions";
 import { addRecipientsToSender } from "@/lib/sender-settings";
@@ -37,6 +43,7 @@ export const Route = createFileRoute("/verify")({
 });
 
 const MAX_EMAILS = VERIFIER_LIMIT;
+const MAX_IMPORT_BYTES = 10 * 1024 * 1024; // 10 MB limit
 const BATCH = 25;
 const PARALLEL = 4;
 const SHOWN_ROWS = 1000;
@@ -58,12 +65,14 @@ function Verify() {
   const ownerKey = useOwnerKey();
   const fetchExtracted = useServerFn(getAllExtractedEmails);
   const [loaded, setLoaded] = useState(false);
+  const fileRef = useRef<HTMLInputElement>(null);
 
   // The list is kept on this device, and extracted emails join it automatically.
   useEffect(() => {
     setText(readVerifierText());
     setLoaded(true);
   }, []);
+
   useEffect(() => {
     if (!ownerKey) return;
     let cancelled = false;
@@ -84,11 +93,48 @@ function Verify() {
       cancelled = true;
     };
   }, [ownerKey, fetchExtracted]);
+
   useEffect(() => {
     if (loaded) writeVerifierText(text);
   }, [loaded, text]);
 
   const list = useMemo(() => parseEmailList(text), [text]);
+
+  /** Reads a CSV or TXT file and appends valid addresses to the verifier list */
+  const importFile = async (file: File) => {
+    if (file.size > MAX_IMPORT_BYTES) {
+      toast.error("That file is too big. Please use a file under 10 MB.");
+      return;
+    }
+    try {
+      const found = emailsFromCsv(await file.text());
+      if (found.length === 0) {
+        toast.error("No email addresses were found in that file.");
+        return;
+      }
+      const before = new Set(parseEmailList(text));
+      const fresh = found.filter((e) => !before.has(e));
+      const spaceLeft = Math.max(0, MAX_EMAILS - before.size);
+      const accepted = fresh.slice(0, spaceLeft);
+      const added = accepted.length;
+
+      setText((prev) => addToListText(prev, accepted));
+
+      if (accepted.length < fresh.length) {
+        toast.warning(
+          `The list has reached its ${MAX_EMAILS.toLocaleString("en-US")}-address limit; extra addresses were not added.`,
+        );
+      }
+
+      toast.success(
+        added === 0
+          ? "Every address in that file is already in the list."
+          : `Added ${added.toLocaleString("en-US")} ${added === 1 ? "address" : "addresses"} from ${file.name}.`,
+      );
+    } catch {
+      toast.error("That file could not be read. Please try another one.");
+    }
+  };
 
   const run = useMutation({
     mutationFn: async () => {
@@ -127,6 +173,7 @@ function Verify() {
     for (const r of results) t[r.status] += 1;
     return t;
   }, [results]);
+
   const counts = (status: VerifyStatus) => tally[status];
 
   return (
@@ -139,8 +186,8 @@ function Verify() {
           Check a list before you send.
         </h1>
         <p className="mt-4 text-lg text-muted-foreground">
-          Paste addresses and Email Shop checks the format, whether the domain exists and whether it
-          can receive email.
+          Paste addresses or import a file and Email Shop checks the format, whether the domain
+          exists and whether it can receive email.
         </p>
       </section>
 
@@ -171,6 +218,28 @@ function Verify() {
                 : `${list.length.toLocaleString("en-US")} ${list.length === 1 ? "address" : "addresses"} ready.`}
           </p>
           <div className="flex flex-wrap gap-2">
+            <input
+              ref={fileRef}
+              type="file"
+              accept=".csv,.txt,text/csv,text/plain"
+              aria-label="File to import (.csv, .txt)"
+              className="sr-only"
+              tabIndex={-1}
+              onChange={(e) => {
+                const file = e.target.files?.[0];
+                e.target.value = "";
+                if (file) void importFile(file);
+              }}
+            />
+            <Button
+              type="button"
+              size="lg"
+              variant="outline"
+              disabled={run.isPending}
+              onClick={() => fileRef.current?.click()}
+            >
+              Import file (.csv, .txt)
+            </Button>
             {list.length > 0 && (
               <Button
                 type="button"

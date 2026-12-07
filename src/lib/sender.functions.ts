@@ -69,7 +69,7 @@ export const startSenderJob = createServerFn({ method: "POST" })
     return { jobId: job.id };
   });
 
-/** Fetches the latest sender job and progress for a visitor. */
+/** Fetches the latest sender job and progress for a visitor (never returns credentials). */
 export const getActiveSenderJob = createServerFn({ method: "GET" })
   .inputValidator((d: { ownerKey: string }) => d)
   .handler(async ({ data }) => {
@@ -84,7 +84,7 @@ export const getActiveSenderJob = createServerFn({ method: "GET" })
     return job;
   });
 
-/** Nudge the background sender processor (called by the frontend while open to speed up delivery). */
+/** Nudge the background sender processor (called while the site is open). */
 export const nudgeSenderProcessor = createServerFn({ method: "POST" })
   .handler(async () => {
     return runSenderJobStep();

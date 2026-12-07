@@ -76,8 +76,8 @@ function Send() {
   const stopRef = useRef(false);
   const fileRef = useRef<HTMLInputElement>(null);
 
-  /** Reads a CSV file the visitor picked and adds its addresses to the recipients. */
-  const importCsv = async (file: File) => {
+  /** Reads a CSV or TXT file the visitor picked and adds its addresses to the recipients. */
+  const importFile = async (file: File) => {
     if (file.size > MAX_IMPORT_BYTES) {
       toast.error("That file is too big. Please use a file under 10 MB.");
       return;
@@ -368,17 +368,17 @@ function Send() {
               ref={fileRef}
               type="file"
               accept=".csv,.txt,text/csv,text/plain"
-              aria-label="CSV file to import"
+              aria-label="File to import (.csv, .txt)"
               className="sr-only"
               tabIndex={-1}
               onChange={(e) => {
                 const file = e.target.files?.[0];
                 e.target.value = "";
-                if (file) void importCsv(file);
+                if (file) void importFile(file);
               }}
             />
             <Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => fileRef.current?.click()}>
-              Import CSV
+              Import file (.csv, .txt)
             </Button>
             <Button
               type="button"

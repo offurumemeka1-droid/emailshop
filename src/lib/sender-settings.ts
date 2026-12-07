@@ -46,7 +46,9 @@ export function readDraft(): Draft | null {
     const raw = window.localStorage.getItem(DRAFT_KEY);
     if (!raw) return null;
     const result = draftSchema.safeParse(JSON.parse(raw));
-    return result.success ? result.data : null;
+    return result.success
+      ? { ...result.data, emailUrl: result.data.emailUrl ?? "", text: result.data.text ?? "" }
+      : null;
   } catch {
     return null;
   }

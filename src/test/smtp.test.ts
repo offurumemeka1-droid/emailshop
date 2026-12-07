@@ -1,4 +1,3 @@
-// @vitest-environment node
 import net from "node:net";
 import { afterEach, describe, expect, it } from "vitest";
 import { Connection, friendlyError, sendLetters, SmtpError } from "@/lib/smtp.server";

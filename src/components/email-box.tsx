@@ -144,7 +144,9 @@ export function EmailBox({ runs, ownerKey }: { runs: Run[]; ownerKey: string }) 
                       )}
                     </div>
                   </div>
-                  {run.note && <p className="mt-1 text-sm font-medium text-destructive">{run.note}</p>}
+                  {run.note && run.note !== "Search didn't work for some countries, so they were skipped." && (
+                    <p className="mt-1 text-sm font-medium text-destructive">{run.note}</p>
+                  )}
                 </li>
               );
             })}

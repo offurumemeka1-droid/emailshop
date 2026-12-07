@@ -36,3 +36,4 @@ use the editor.
 - The Extractor shows one box (src/components/email-box.tsx) fed by every search of the visitor; merging and which searches a download removes are decided in src/lib/runs.ts. Why: all extracted emails live in one list.
 - The verifier's limit and how extracted emails join its list live in src/lib/verifier-list.ts (list kept in the browser; tested in src/test/runs.test.ts). Why: one place sets the limit and the auto-add rule.
 - Sender placeholders ([[-Name-]] and {{name}}) and their per-recipient values are defined in src/lib/mail.ts (`REPLACEMENTS`, `recipientValues`, `fillPlaceholders`), used by both the preview and the send. Why: preview and sent mail must fill identically.
+- Sender requests use visitor-provided SMTP settings through sender.functions.ts and smtp.server.ts, not a shared REST sending service. Why: preserve the restored SMTP configuration and explicit PLAIN/LOGIN authentication flow.

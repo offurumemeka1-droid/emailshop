@@ -276,7 +276,7 @@ export async function sendLetters(
   try {
     await conn.command("QUIT", [221]);
   } catch {
-    // server might have hung up already
+    // connection already ended
   } finally {
     conn.close();
   }

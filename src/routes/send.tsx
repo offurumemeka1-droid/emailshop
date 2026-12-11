@@ -6,6 +6,7 @@ import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { downloadText } from "@/lib/download";
 import { emailsFromCsv, isValidEmailSyntax, parseEmailList, toCsv } from "@/lib/emails";
+import { useOwnerKey } from "@/hooks/use-owner-key";
 import {
   EMPTY_SMTP,
   fillPlaceholders,
@@ -18,21 +19,20 @@ import {
   type Letter,
   type SmtpSettings,
 } from "@/lib/mail";
-import { getOwnerKey } from "@/lib/owner";
 import {
-  clearSenderJobFn,
-  getActiveSenderJobFn,
-  nudgeSenderProcessorFn,
-  sendLetterBatchFn,
-  startSenderJobFn,
-  stopSenderJobFn,
+  clearSenderJob,
+  getActiveSenderJob,
+  nudgeSenderProcessor,
+  sendLetterBatch,
+  startSenderJob,
+  stopSenderJob,
 } from "@/lib/sender.functions";
 import {
-  loadDraft,
-  loadSmtpSettings,
+  readDraft,
+  readSmtp,
   readVerifiedRecipients,
-  saveDraft,
-  saveSmtpSettings,
+  writeDraft,
+  writeSmtp,
 } from "@/lib/sender-settings";
 
 export const Route = createFileRoute("/send")({
@@ -50,29 +50,37 @@ const MAX_IMPORT_BYTES = 10 * 1024 * 1024; // 10 MB
 function SendPage() {
   const queryClient = useQueryClient();
   const fileInputRef = useRef<HTMLInputElement>(null);
-  const ownerKey = getOwnerKey();
+  const ownerKey = useOwnerKey();
 
-  const [smtp, setSmtp] = useState<SmtpSettings>(() => loadSmtpSettings() ?? EMPTY_SMTP);
+  const [smtp, setSmtp] = useState<SmtpSettings>(() => readSmtp() ?? EMPTY_SMTP);
   const [portInput, setPortInput] = useState<string>(() => String(smtp.port || 587));
-  const [letter, setLetter] = useState<Letter>(() => loadDraft() ?? { subject: "", html: "", text: "", emailUrl: "" });
-  const [recipientsText, setRecipientsText] = useState("");
+
+  const savedDraft = readDraft();
+  const [letter, setLetter] = useState<Letter>(() => ({
+    subject: savedDraft?.subject ?? "",
+    html: savedDraft?.html ?? "",
+    text: savedDraft?.text ?? "",
+    emailUrl: savedDraft?.emailUrl ?? "",
+  }));
+  const [recipientsText, setRecipientsText] = useState<string>(() => savedDraft?.recipients ?? "");
   const [pauseSeconds, setPauseSeconds] = useState<(typeof PAUSE_CHOICES)[number]>(1);
   const [testRecipient, setTestRecipient] = useState("");
   const [showPreview, setShowPreview] = useState(false);
   const [sendingTest, setSendingTest] = useState(false);
 
   // Server functions
-  const sendBatch = useServerFn(sendLetterBatchFn);
-  const startJob = useServerFn(startSenderJobFn);
-  const stopJob = useServerFn(stopSenderJobFn);
-  const clearJob = useServerFn(clearSenderJobFn);
-  const nudge = useServerFn(nudgeSenderProcessorFn);
-  const getActiveJob = useServerFn(getActiveSenderJobFn);
+  const sendBatch = useServerFn(sendLetterBatch);
+  const startJob = useServerFn(startSenderJob);
+  const stopJob = useServerFn(stopSenderJob);
+  const clearJob = useServerFn(clearSenderJob);
+  const nudge = useServerFn(nudgeSenderProcessor);
+  const getActiveJob = useServerFn(getActiveSenderJob);
 
   // Poll background job
   const { data: activeJob } = useQuery({
     queryKey: ["sender-job", ownerKey],
-    queryFn: () => getActiveJob({ data: { ownerKey } }),
+    queryFn: () => (ownerKey ? getActiveJob({ data: { ownerKey } }) : null),
+    enabled: Boolean(ownerKey),
     refetchInterval: (query) => {
       const status = query.state.data?.status;
       return status === "queued" || status === "running" ? 2000 : false;
@@ -84,28 +92,35 @@ function SendPage() {
 
   // Background processor nudger
   useEffect(() => {
-    if (!isBackgroundBusy) return;
+    if (!isBackgroundBusy || !ownerKey) return;
     const timer = setInterval(() => {
-      nudge({ data: { ownerKey } })
+      nudge()
         .then(() => queryClient.invalidateQueries({ queryKey: ["sender-job", ownerKey] }))
         .catch(() => {});
     }, 2500);
     return () => clearInterval(timer);
   }, [isBackgroundBusy, ownerKey, nudge, queryClient]);
 
-  // Persist draft and settings
+  // Persist settings and draft to local storage
   useEffect(() => {
-    saveSmtpSettings(smtp);
+    writeSmtp(smtp);
   }, [smtp]);
 
   useEffect(() => {
-    saveDraft(letter);
-  }, [letter]);
+    writeDraft({
+      subject: letter.subject,
+      html: letter.html,
+      text: letter.text,
+      emailUrl: letter.emailUrl,
+      recipients: recipientsText,
+    });
+  }, [letter, recipientsText]);
 
   const recipients = parseEmailList(recipientsText);
 
   const startMutation = useMutation({
     mutationFn: async () => {
+      if (!ownerKey) throw new Error("Loading session key, please try again in a moment.");
       const validSmtp = smtpSchema.parse(smtp);
       const validLetter = letterSchema.parse(letter);
       if (recipients.length === 0) throw new Error("Add at least one recipient.");
@@ -121,7 +136,7 @@ function SendPage() {
     },
     onSuccess: () => {
       toast.success("Sending started in background. You can safely close this page.");
-      queryClient.invalidateQueries({ queryKey: ["sender-job", ownerKey] });
+      if (ownerKey) queryClient.invalidateQueries({ queryKey: ["sender-job", ownerKey] });
     },
     onError: (err) => {
       toast.error(err instanceof Error ? err.message : "Couldn't start sending.");
@@ -129,17 +144,23 @@ function SendPage() {
   });
 
   const stopMutation = useMutation({
-    mutationFn: () => stopJob({ data: { ownerKey } }),
+    mutationFn: async () => {
+      if (!ownerKey || !activeJob?.id) return;
+      return stopJob({ data: { ownerKey, jobId: activeJob.id } });
+    },
     onSuccess: () => {
       toast.info("Sending stopped.");
-      queryClient.invalidateQueries({ queryKey: ["sender-job", ownerKey] });
+      if (ownerKey) queryClient.invalidateQueries({ queryKey: ["sender-job", ownerKey] });
     },
   });
 
   const clearMutation = useMutation({
-    mutationFn: () => clearJob({ data: { ownerKey } }),
+    mutationFn: async () => {
+      if (!ownerKey || !activeJob?.id) return;
+      return clearJob({ data: { ownerKey, jobId: activeJob.id } });
+    },
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["sender-job", ownerKey] });
+      if (ownerKey) queryClient.invalidateQueries({ queryKey: ["sender-job", ownerKey] });
     },
   });
 

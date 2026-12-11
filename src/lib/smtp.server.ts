@@ -170,6 +170,14 @@ function open(s: SmtpSettings): Promise<Sock> {
 
 const b64 = (s: string) => Buffer.from(s, "utf8").toString("base64");
 
+/** Identifies client domain for EHLO/HELO; never falls back to "localhost" to avoid spam filters. */
+export function resolveHeloName(fromEmail: string, host: string): string {
+  const domain = fromEmail.split("@")[1]?.trim();
+  if (domain && domain.includes(".")) return domain;
+  if (host && host.includes(".")) return host;
+  return "client.mail";
+}
+
 /** Plain words for what went wrong, without raw server output. */
 export function friendlyError(err: unknown): string {
   if (err instanceof SmtpError) {
@@ -200,10 +208,11 @@ export async function sendLetters(
   pauseMs: number,
 ): Promise<{ results: SendResult[]; error?: string }> {
   let conn: Connection | null = null;
+  const helloName = resolveHeloName(s.fromEmail, s.host);
+
   try {
     conn = new Connection(await open(s));
     await conn.expect([220]);
-    const helloName = s.fromEmail.split("@")[1] ?? "localhost";
     let hello = await conn.command(`EHLO ${helloName}`, [250]);
     if (s.security === "starttls") {
       await conn.command("STARTTLS", [220]);
@@ -228,7 +237,8 @@ export async function sendLetters(
   }
 
   const results: SendResult[] = [];
-  const domain = s.fromEmail.split("@")[1] ?? "localhost";
+  const domain = helloName;
+
   for (const [i, to] of recipients.entries()) {
     if (i > 0 && pauseMs > 0) await new Promise((r) => setTimeout(r, pauseMs));
     const values = recipientValues(to, letter.emailUrl);
@@ -258,19 +268,18 @@ export async function sendLetters(
       if (!(err instanceof SmtpError)) {
         // the connection itself broke: the rest of this group can't go out
         for (const rest of recipients.slice(i + 1)) results.push({ email: rest, ok: false, error: friendlyError(err) });
-        conn.close();
-        return { results };
-      }
-      try {
-        await conn.command("RSET", [250]);
-      } catch (resetError) {
-        for (const rest of recipients.slice(i + 1)) results.push({ email: rest, ok: false, error: friendlyError(resetError) });
-        conn.close();
-        return { results };
+        break;
       }
     }
   }
-  await conn.command("QUIT", [221]).catch(() => {});
-  conn.close();
+
+  try {
+    await conn.command("QUIT", [221]);
+  } catch {
+    // server might have hung up already
+  } finally {
+    conn.close();
+  }
+
   return { results };
 }

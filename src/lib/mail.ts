@@ -132,8 +132,55 @@ function base64Utf8(text: string): string {
   return btoa(binary);
 }
 
-function wrap76(s: string): string {
-  return s.replace(/.{1,76}/g, "$&\r\n").trimEnd();
+/** RFC 2045 standard quoted-printable encoding for email message bodies. */
+export function encodeQuotedPrintable(text: string): string {
+  const lines = text.replace(/\r\n/g, "\n").replace(/\r/g, "\n").split("\n");
+  const encodedLines: string[] = [];
+
+  for (const line of lines) {
+    const bytes = new TextEncoder().encode(line);
+    let currentLine = "";
+
+    for (let i = 0; i < bytes.length; i++) {
+      const b = bytes[i]!;
+      const isLast = i === bytes.length - 1;
+      let charStr = "";
+
+      if (b >= 33 && b <= 126 && b !== 61) {
+        charStr = String.fromCharCode(b);
+      } else if ((b === 32 || b === 9) && !isLast) {
+        charStr = String.fromCharCode(b);
+      } else {
+        charStr = `=${b.toString(16).toUpperCase().padStart(2, "0")}`;
+      }
+
+      if (currentLine.length + charStr.length > 75) {
+        encodedLines.push(`${currentLine}=`);
+        currentLine = charStr;
+      } else {
+        currentLine += charStr;
+      }
+    }
+    encodedLines.push(currentLine);
+  }
+
+  return encodedLines.join("\r\n");
+}
+
+/** Formats dates with numeric timezone offsets per RFC 5322 section 3.3. */
+export function formatRfc5322Date(date: Date): string {
+  const days = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+  const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+  const dayName = days[date.getUTCDay()] ?? "Sun";
+  const day = String(date.getUTCDate()).padStart(2, "0");
+  const month = months[date.getUTCMonth()] ?? "Jan";
+  const year = date.getUTCFullYear();
+  const hours = String(date.getUTCHours()).padStart(2, "0");
+  const minutes = String(date.getUTCMinutes()).padStart(2, "0");
+  const seconds = String(date.getUTCSeconds()).padStart(2, "0");
+
+  return `${dayName}, ${day} ${month} ${year} ${hours}:${minutes}:${seconds} +0000`;
 }
 
 /** A header value, encoded only when it holds non-ASCII characters. */
@@ -166,7 +213,7 @@ export type MimeInput = {
 
 /**
  * The full message with SMTP dot-stuffing applied: HTML and plain-text parts, or plain text alone
- * when there is no HTML letter.
+ * when there is no HTML letter. Encodes message bodies with quoted-printable to prevent spam penalties.
  */
 export function buildMime(m: MimeInput): string {
   const hasHtml = m.html.trim() !== "";
@@ -176,32 +223,37 @@ export function buildMime(m: MimeInput): string {
     `To: <${m.to}>`,
     ...(m.replyTo ? [`Reply-To: <${m.replyTo}>`] : []),
     `Subject: ${encodeHeader(m.subject)}`,
-    `Date: ${m.date.toUTCString()}`,
+    `Date: ${formatRfc5322Date(m.date)}`,
     `Message-ID: <${m.messageId}>`,
     "MIME-Version: 1.0",
+    "Auto-Submitted: auto-generated",
+    "X-Mailer: EmailShop-Sender/1.0",
   ];
+
   if (!hasHtml) {
     const plain = [
       [
         ...headers,
         "Content-Type: text/plain; charset=UTF-8",
-        "Content-Transfer-Encoding: base64",
+        "Content-Transfer-Encoding: quoted-printable",
       ].join("\r\n"),
       "",
-      wrap76(base64Utf8(text)),
+      encodeQuotedPrintable(text),
       "",
     ].join("\r\n");
     return plain.replace(/^\./gm, "..");
   }
+
   headers.push(`Content-Type: multipart/alternative; boundary="${m.boundary}"`);
   const part = (type: string, body: string) =>
     [
       `--${m.boundary}`,
       `Content-Type: ${type}; charset=UTF-8`,
-      "Content-Transfer-Encoding: base64",
+      "Content-Transfer-Encoding: quoted-printable",
       "",
-      wrap76(base64Utf8(body)),
+      encodeQuotedPrintable(body),
     ].join("\r\n");
+
   const message = [
     headers.join("\r\n"),
     "",

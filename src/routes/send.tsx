@@ -90,15 +90,31 @@ function SendPage() {
   const isBackgroundBusy = activeJob?.status === "queued" || activeJob?.status === "running";
   const isBusy = sendingTest || isBackgroundBusy;
 
-  // Background processor nudger
+    // Background processor nudger (sequential: only runs next tick after previous finishes)
   useEffect(() => {
     if (!isBackgroundBusy || !ownerKey) return;
-    const timer = setInterval(() => {
-      nudge()
-        .then(() => queryClient.invalidateQueries({ queryKey: ["sender-job", ownerKey] }))
-        .catch(() => {});
-    }, 2500);
-    return () => clearInterval(timer);
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout>;
+
+    async function tick() {
+      try {
+        await nudge();
+        if (!cancelled && ownerKey) {
+          queryClient.invalidateQueries({ queryKey: ["sender-job", ownerKey] });
+        }
+      } catch {
+        // network or server error; next tick will retry
+      }
+      if (!cancelled) {
+        timer = setTimeout(tick, 3000);
+      }
+    }
+
+    timer = setTimeout(tick, 1000);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
   }, [isBackgroundBusy, ownerKey, nudge, queryClient]);
 
   // Persist settings and draft to local storage

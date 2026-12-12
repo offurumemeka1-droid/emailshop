@@ -30,6 +30,9 @@ export type SenderJobRow = {
   updated_at: string;
 };
 
+// In-process lock to guard against overlapping invocations on the same server instance
+const activeJobsInFlight = new Set<string>();
+
 /** Executes one batch of emails for the oldest active sender job. */
 export async function runSenderJobStep(): Promise<{ active: boolean; doneBatch: boolean }> {
   // 1. Fetch an active job
@@ -59,75 +62,112 @@ export async function runSenderJobStep(): Promise<{ active: boolean; doneBatch: 
     return { active: false, doneBatch: false };
   }
 
-  // 2. Mark running if queued
-  if (currentJob.status === "queued") {
-    await supabaseAdmin
-      .from("sender_jobs")
-      .update({ status: "running", updated_at: new Date().toISOString() })
-      .eq("id", currentJob.id);
+  // Prevent duplicate execution for this job within the same server process
+  if (activeJobsInFlight.has(currentJob.id)) {
+    return { active: true, doneBatch: false };
   }
 
   const startIdx = currentJob.next_index;
   const batch = currentJob.recipients.slice(startIdx, startIdx + SEND_BATCH);
 
   if (batch.length === 0 || startIdx >= currentJob.recipients.length) {
-    // Completed: mark finished and purge password
+    // Check if all outcomes have arrived before marking as finished
+    if ((currentJob.outcomes?.length ?? 0) >= currentJob.recipients.length) {
+      await supabaseAdmin
+        .from("sender_jobs")
+        .update({
+          status: "finished",
+          smtp_password: null,
+          updated_at: new Date().toISOString(),
+        })
+        .eq("id", currentJob.id);
+      return { active: false, doneBatch: true };
+    }
+    return { active: true, doneBatch: false };
+  }
+
+  const newIndex = startIdx + batch.length;
+
+  // ATOMIC RESERVATION:
+  // Immediately advance next_index in the database before starting the SMTP connection.
+  // The .eq("next_index", startIdx) conditional check ensures that if another worker or
+  // nudge arrives at the same time, it matches 0 rows and safely exits without duplicating.
+  const { data: claimed, error: claimError } = await supabaseAdmin
+    .from("sender_jobs")
+    .update({
+      status: "running",
+      next_index: newIndex,
+      updated_at: new Date().toISOString(),
+    })
+    .eq("id", currentJob.id)
+    .eq("next_index", startIdx)
+    .select("id")
+    .maybeSingle();
+
+  if (claimError || !claimed) {
+    // Another worker or nudge already claimed this batch
+    return { active: true, doneBatch: false };
+  }
+
+  activeJobsInFlight.add(currentJob.id);
+
+  try {
+    // 2. Assemble settings & letter
+    const smtp: SmtpSettings = {
+      host: currentJob.smtp_host,
+      port: currentJob.smtp_port,
+      security: currentJob.smtp_security,
+      username: currentJob.smtp_username,
+      password: currentJob.smtp_password,
+      fromName: currentJob.from_name,
+      fromEmail: currentJob.from_email,
+      replyTo: currentJob.reply_to,
+    };
+
+    const letter: Letter = {
+      subject: currentJob.subject,
+      html: currentJob.html,
+      text: currentJob.text,
+      emailUrl: currentJob.email_url,
+    };
+
+    // 3. Send batch over SMTP
+    const batchResult = await sendLetters(smtp, letter, batch, currentJob.pause_ms);
+    const outcomes = batchResult.error
+      ? batch.map((email) => ({ email, ok: false, error: batchResult.error ?? "Connection failed." }))
+      : batchResult.results;
+
+    const newlySent = outcomes.filter((o) => o.ok).length;
+    const newlyFailed = outcomes.length - newlySent;
+    const isFinished = newIndex >= currentJob.recipients.length || Boolean(batchResult.error);
+
+    // Fetch refreshed row to append outcomes cleanly
+    const { data: refreshedJob } = await supabaseAdmin
+      .from("sender_jobs")
+      .select("outcomes, sent_count, failed_count")
+      .eq("id", currentJob.id)
+      .single();
+
+    const existingOutcomes = (refreshedJob?.outcomes as Array<{ email: string; ok: boolean; error?: string }>) || [];
+    const updatedOutcomes = [...existingOutcomes, ...outcomes];
+    const updatedSent = (refreshedJob?.sent_count ?? currentJob.sent_count) + newlySent;
+    const updatedFailed = (refreshedJob?.failed_count ?? currentJob.failed_count) + newlyFailed;
+
     await supabaseAdmin
       .from("sender_jobs")
       .update({
-        status: "finished",
-        smtp_password: null,
+        sent_count: updatedSent,
+        failed_count: updatedFailed,
+        outcomes: updatedOutcomes,
+        status: isFinished ? (batchResult.error ? "failed" : "finished") : "running",
+        error_message: batchResult.error ?? null,
+        smtp_password: isFinished ? null : currentJob.smtp_password,
         updated_at: new Date().toISOString(),
       })
       .eq("id", currentJob.id);
-    return { active: false, doneBatch: true };
+
+    return { active: !isFinished, doneBatch: true };
+  } finally {
+    activeJobsInFlight.delete(currentJob.id);
   }
-
-  // 3. Assemble settings & letter
-  const smtp: SmtpSettings = {
-    host: currentJob.smtp_host,
-    port: currentJob.smtp_port,
-    security: currentJob.smtp_security,
-    username: currentJob.smtp_username,
-    password: currentJob.smtp_password,
-    fromName: currentJob.from_name,
-    fromEmail: currentJob.from_email,
-    replyTo: currentJob.reply_to,
-  };
-
-  const letter: Letter = {
-    subject: currentJob.subject,
-    html: currentJob.html,
-    text: currentJob.text,
-    emailUrl: currentJob.email_url,
-  };
-
-  // 4. Send batch
-  const batchResult = await sendLetters(smtp, letter, batch, currentJob.pause_ms);
-  const outcomes = batchResult.error
-    ? batch.map((email) => ({ email, ok: false, error: batchResult.error ?? "Connection failed." }))
-    : batchResult.results;
-
-  const newlySent = outcomes.filter((o) => o.ok).length;
-  const newlyFailed = outcomes.length - newlySent;
-  const newIndex = startIdx + batch.length;
-  const isFinished = newIndex >= currentJob.recipients.length || Boolean(batchResult.error);
-
-  const updatedOutcomes = [...(currentJob.outcomes || []), ...outcomes];
-
-  await supabaseAdmin
-    .from("sender_jobs")
-    .update({
-      next_index: newIndex,
-      sent_count: currentJob.sent_count + newlySent,
-      failed_count: currentJob.failed_count + newlyFailed,
-      outcomes: updatedOutcomes,
-      status: isFinished ? (batchResult.error ? "failed" : "finished") : "running",
-      error_message: batchResult.error ?? null,
-      smtp_password: isFinished ? null : currentJob.smtp_password,
-      updated_at: new Date().toISOString(),
-    })
-    .eq("id", currentJob.id);
-
-  return { active: !isFinished, doneBatch: true };
 }

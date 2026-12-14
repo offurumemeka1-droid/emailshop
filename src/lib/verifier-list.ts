@@ -1,15 +1,25 @@
 // Client-safe rules for the verifier's list: how many it takes and how extracted emails join it.
-import { parseEmailList } from "./emails";
+import { isBlockedProvider, parseEmailList } from "./emails";
 
 export const VERIFIER_LIMIT = 100_000;
 const STORAGE_KEY = "email-shop-verifier-list";
 
-/** Adds emails that aren't in the list yet, keeping what is already there and its order. */
+/** Strips Outlook, Office 365 / 465, and Gmail addresses from text. */
+export function stripBlockedProviders(text: string): { cleaned: string; removed: number } {
+  const parts = parseEmailList(text);
+  const allowed = parts.filter((e) => !isBlockedProvider(e));
+  return {
+    cleaned: allowed.join("\n"),
+    removed: parts.length - allowed.length,
+  };
+}
+
+/** Adds emails that aren't in the list yet, leaving out blocked providers and repeats. */
 export function addToListText(text: string, emails: string[]): string {
   const have = new Set(parseEmailList(text));
   const fresh: string[] = [];
   for (const email of parseEmailList(emails.join("\n"))) {
-    if (have.has(email)) continue;
+    if (have.has(email) || isBlockedProvider(email)) continue;
     have.add(email);
     fresh.push(email);
   }
@@ -20,7 +30,9 @@ export function addToListText(text: string, emails: string[]): string {
 
 /** The verifier checks at most VERIFIER_LIMIT addresses in one go. */
 export function emailsToCheck(text: string): string[] {
-  return parseEmailList(text).slice(0, VERIFIER_LIMIT);
+  return parseEmailList(text)
+    .filter((e) => !isBlockedProvider(e))
+    .slice(0, VERIFIER_LIMIT);
 }
 
 /** Browser-only: call from an effect or an event handler. */
@@ -37,7 +49,7 @@ export function writeVerifierText(text: string): void {
   try {
     window.localStorage.setItem(STORAGE_KEY, text);
   } catch {
-    // storage full or unavailable: the list still works for this visit
+    // storage full or unavailable
   }
 }
 

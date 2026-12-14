@@ -63,7 +63,9 @@ function SendPage() {
     emailUrl: savedDraft?.emailUrl ?? "",
   }));
   const [recipientsText, setRecipientsText] = useState<string>(() => savedDraft?.recipients ?? "");
-  const [pauseSeconds, setPauseSeconds] = useState<(typeof PAUSE_CHOICES)[number]>(1);
+  
+  // Default pause between emails set to 3s
+  const [pauseSeconds, setPauseSeconds] = useState<(typeof PAUSE_CHOICES)[number]>(3);
   const [testRecipient, setTestRecipient] = useState("");
   const [showPreview, setShowPreview] = useState(false);
   const [sendingTest, setSendingTest] = useState(false);
@@ -90,7 +92,7 @@ function SendPage() {
   const isBackgroundBusy = activeJob?.status === "queued" || activeJob?.status === "running";
   const isBusy = sendingTest || isBackgroundBusy;
 
-    // Background processor nudger (sequential: only runs next tick after previous finishes)
+  // Background processor nudger (sequential: only runs next tick after previous finishes)
   useEffect(() => {
     if (!isBackgroundBusy || !ownerKey) return;
     let cancelled = false;

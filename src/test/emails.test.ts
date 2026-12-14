@@ -3,22 +3,35 @@ import { describe, expect, it } from "vitest";
 import { parseDuckDuckGoPage } from "@/lib/ddg";
 import { emailsFromCsv, extractEmails, isBlockedProvider } from "@/lib/emails";
 
-describe("extraction rule: no Gmail or Outlook addresses", () => {
-  it("leaves Gmail and Outlook addresses out and keeps the rest", () => {
+describe("extraction & verification rule: no Gmail, Outlook, or Office 365/465 addresses", () => {
+  it("leaves Gmail, Outlook, and Office 365/465 addresses out and keeps business addresses", () => {
     const text =
-      "Write to sales@acme.io, jane@gmail.com, Bob@Outlook.com, sam@hotmail.co.uk or team@studio.dev";
+      "Write to sales@acme.io, jane@gmail.com, Bob@Outlook.com, sam@hotmail.co.uk, alex@office365.com, mark@office465.com, corp@tenant.onmicrosoft.com or team@studio.dev";
 
     const { emails, blocked } = extractEmails(text);
 
     expect(emails).toEqual(["sales@acme.io", "team@studio.dev"]);
-    expect(blocked).toBe(3);
+    expect(blocked).toBe(6);
   });
 
-  it("does not block lookalike company domains", () => {
+  it("blocks Gmail, Outlook, and Office 365/465 domains correctly", () => {
     expect(isBlockedProvider("me@gmail.com")).toBe(true);
+    expect(isBlockedProvider("me@googlemail.com")).toBe(true);
     expect(isBlockedProvider("me@outlook.fr")).toBe(true);
+    expect(isBlockedProvider("me@hotmail.com")).toBe(true);
+    expect(isBlockedProvider("me@live.nl")).toBe(true);
+    expect(isBlockedProvider("me@msn.com")).toBe(true);
+    expect(isBlockedProvider("me@office365.com")).toBe(true);
+    expect(isBlockedProvider("me@office465.com")).toBe(true);
+    expect(isBlockedProvider("me@o365.com")).toBe(true);
+    expect(isBlockedProvider("me@microsoft365.com")).toBe(true);
+    expect(isBlockedProvider("me@corp.onmicrosoft.com")).toBe(true);
+  });
+
+  it("does not block regular company domains that share a substring", () => {
     expect(isBlockedProvider("me@gmail-tools.com")).toBe(false);
     expect(isBlockedProvider("me@outlookdesign.com")).toBe(false);
+    expect(isBlockedProvider("me@office365consulting.org")).toBe(false);
   });
 
   it("finds hidden addresses and ignores image file names", () => {

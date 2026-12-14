@@ -1,4 +1,4 @@
-import { isValidEmailSyntax, type VerifyResult } from "./emails";
+import { isBlockedProvider, isValidEmailSyntax, type VerifyResult } from "./emails";
 
 const DISPOSABLE = new Set([
   "mailinator.com", "guerrillamail.com", "10minutemail.com", "tempmail.com", "temp-mail.org",
@@ -13,7 +13,7 @@ const SHARED = new Set([
   "press", "abuse",
 ]);
 
-type DomainState = "mail" | "site-only" | "no-mail" | "missing" | "error";
+type DomainState = "mail" | "site-only" | "no-mail" | "missing" | "error" | "blocked-provider";
 type DnsAnswer = { Status?: number; Answer?: { type: number; data: string }[] };
 
 async function dns(domain: string, type: "MX" | "A", timeoutMs: number): Promise<DnsAnswer | null> {
@@ -24,12 +24,12 @@ async function dns(domain: string, type: "MX" | "A", timeoutMs: number): Promise
     );
     if (res.ok) return (await res.json()) as DnsAnswer;
   } catch {
-    // lookup service unreachable from here; use the built-in resolver below
+    // lookup service unreachable; use built-in resolver below
   }
   return builtInDns(domain, type);
 }
 
-/** Backup for places where the lookup service can't be reached. */
+/** Backup for environments where the DNS-over-HTTPS endpoint cannot be reached. */
 async function builtInDns(domain: string, type: "MX" | "A"): Promise<DnsAnswer | null> {
   try {
     const resolver = await import("node:dns/promises");
@@ -56,9 +56,31 @@ async function checkDomain(domain: string, timeoutMs: number): Promise<DomainSta
   if (mx.Status === 3) return "missing";
   const records = (mx.Answer ?? []).filter((a) => a.type === 15);
   if (records.length > 0) {
-    // "0 ." is the published way of saying "this domain takes no email".
-    return records.every((r) => /^\d+\s+\.$/.test(r.data.trim())) ? "no-mail" : "mail";
+    // "0 ." is the RFC standard for "this domain does not accept email".
+    if (records.every((r) => /^\d+\s+\.$/.test(r.data.trim()))) {
+      return "no-mail";
+    }
+
+    // Detect if domain's MX points directly to Outlook, Office 365, or Google Workspace
+    const isHostedBlocked = records.some((r) => {
+      const host = r.data.toLowerCase();
+      return (
+        host.includes("outlook.com") ||
+        host.includes("protection.outlook") ||
+        host.includes("office365") ||
+        host.includes("google.com") ||
+        host.includes("googlemail.com") ||
+        host.includes("aspmx.l.google.com")
+      );
+    });
+
+    if (isHostedBlocked) {
+      return "blocked-provider";
+    }
+
+    return "mail";
   }
+
   const a = await dns(domain, "A", timeoutMs);
   if (!a) return "error";
   return (a.Answer ?? []).some((r) => r.type === 1) ? "site-only" : "no-mail";
@@ -66,12 +88,17 @@ async function checkDomain(domain: string, timeoutMs: number): Promise<DomainSta
 
 export async function verifyEmailList(emails: string[], timeoutMs = 6000): Promise<VerifyResult[]> {
   const domainOf = (email: string) => email.toLowerCase().split("@")[1] ?? "";
+
+  // Only run DNS queries for syntactically valid and non-blocked addresses
   const todo = [
     ...new Set(
-      emails.filter(isValidEmailSyntax).map(domainOf).filter((d) => !DISPOSABLE.has(d)),
+      emails
+        .filter((e) => isValidEmailSyntax(e) && !isBlockedProvider(e))
+        .map(domainOf)
+        .filter((d) => !DISPOSABLE.has(d)),
     ),
   ];
-  // A few lookups at a time: the server allows only a handful of outgoing requests at once.
+
   const states = new Map<string, DomainState>();
   await Promise.all(
     Array.from({ length: Math.min(3, todo.length) }, async () => {
@@ -85,12 +112,30 @@ export async function verifyEmailList(emails: string[], timeoutMs = 6000): Promi
     if (!isValidEmailSyntax(email)) {
       return { email, status: "invalid", reason: "Not a valid email format" };
     }
+
+    // Remove Outlook, Office 365 / 465, and Gmail directly by domain
+    if (isBlockedProvider(email)) {
+      return {
+        email,
+        status: "invalid",
+        reason: "Excluded provider (Outlook, Office 365/465, Gmail removed)",
+      };
+    }
+
     const domain = domainOf(email);
     const local = email.toLowerCase().split("@")[0] ?? "";
     if (DISPOSABLE.has(domain)) {
       return { email, status: "risky", reason: "Temporary, throwaway address" };
     }
-    switch (states.get(domain) ?? "error") {
+
+    const state = states.get(domain) ?? "error";
+    switch (state) {
+      case "blocked-provider":
+        return {
+          email,
+          status: "invalid",
+          reason: "Excluded provider (Mail server is hosted on Outlook / Office 365 / Google)",
+        };
       case "missing":
         return { email, status: "invalid", reason: "Domain doesn't exist" };
       case "no-mail":

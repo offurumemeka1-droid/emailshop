@@ -7,6 +7,7 @@ import { Button } from "@/components/ui/button";
 import { downloadText } from "@/lib/download";
 import {
   emailsFromCsv,
+  isBlockedProvider,
   parseEmailList,
   toCsv,
   type VerifyResult,
@@ -17,8 +18,9 @@ import { getAllExtractedEmails } from "@/lib/jobs.functions";
 import { addRecipientsToSender } from "@/lib/sender-settings";
 import {
   addToListText,
-  emailsToCheck,
+  parseEmailList as parseVerifierList,
   readVerifierText,
+  stripBlockedProviders,
   VERIFIER_LIMIT,
   writeVerifierText,
 } from "@/lib/verifier-list";
@@ -43,7 +45,7 @@ export const Route = createFileRoute("/verify")({
 });
 
 const MAX_EMAILS = VERIFIER_LIMIT;
-const MAX_IMPORT_BYTES = 10 * 1024 * 1024; // 10 MB limit
+const MAX_IMPORT_BYTES = 10 * 1024 * 1024; // 10 MB
 const BATCH = 25;
 const PARALLEL = 4;
 const SHOWN_ROWS = 1000;
@@ -67,7 +69,6 @@ function Verify() {
   const [loaded, setLoaded] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
 
-  // The list is kept on this device, and extracted emails join it automatically.
   useEffect(() => {
     setText(readVerifierText());
     setLoaded(true);
@@ -87,7 +88,7 @@ function Verify() {
           );
       })
       .catch(() => {
-        // the list saved on this device still shows
+        // list saved on device still works
       });
     return () => {
       cancelled = true;
@@ -100,7 +101,7 @@ function Verify() {
 
   const list = useMemo(() => parseEmailList(text), [text]);
 
-  /** Reads a CSV or TXT file and appends valid addresses to the verifier list */
+  /** Reads a CSV or TXT file and appends valid non-blocked addresses to the verifier list */
   const importFile = async (file: File) => {
     if (file.size > MAX_IMPORT_BYTES) {
       toast.error("That file is too big. Please use a file under 10 MB.");
@@ -113,7 +114,10 @@ function Verify() {
         return;
       }
       const before = new Set(parseEmailList(text));
-      const fresh = found.filter((e) => !before.has(e));
+      // Exclude repeats and blocked providers (Gmail, Outlook, Office 365/465)
+      const allowed = found.filter((e) => !isBlockedProvider(e));
+      const blockedCount = found.length - allowed.length;
+      const fresh = allowed.filter((e) => !before.has(e));
       const spaceLeft = Math.max(0, MAX_EMAILS - before.size);
       const accepted = fresh.slice(0, spaceLeft);
       const added = accepted.length;
@@ -126,9 +130,15 @@ function Verify() {
         );
       }
 
+      if (blockedCount > 0) {
+        toast.info(
+          `Filtered out ${blockedCount.toLocaleString("en-US")} Outlook, Office 365/465, or Gmail ${blockedCount === 1 ? "address" : "addresses"}.`,
+        );
+      }
+
       toast.success(
         added === 0
-          ? "Every address in that file is already in the list."
+          ? "Every valid address in that file is already in the list."
           : `Added ${added.toLocaleString("en-US")} ${added === 1 ? "address" : "addresses"} from ${file.name}.`,
       );
     } catch {
@@ -136,12 +146,25 @@ function Verify() {
     }
   };
 
+  const handleCleanBlocked = () => {
+    const { cleaned, removed } = stripBlockedProviders(text);
+    if (removed === 0) {
+      toast.info("No Outlook, Office 365/465, or Gmail addresses found in the list.");
+    } else {
+      setText(cleaned);
+      toast.success(
+        `Removed ${removed.toLocaleString("en-US")} Outlook, Office 365/465, or Gmail ${removed === 1 ? "address" : "addresses"} from the list.`,
+      );
+    }
+  };
+
   const run = useMutation({
     mutationFn: async () => {
-      const emails = emailsToCheck(text);
+      // Split into unique addresses and cap at MAX_EMAILS
+      const emails = parseEmailList(text).slice(0, MAX_EMAILS);
       setResults([]);
       setTotal(emails.length);
-      // A few batches at a time so a long list doesn't take all day.
+
       let next = 0;
       const all: VerifyResult[] = [];
       await Promise.all(
@@ -156,8 +179,11 @@ function Verify() {
         }),
       );
 
-      // Automatically sync valid emails only to the Sender
-      const validEmails = all.filter((r) => r.status === "valid").map((r) => r.email);
+      // Automatically sync valid non-blocked emails only to the Sender
+      const validEmails = all
+        .filter((r) => r.status === "valid" && !isBlockedProvider(r.email))
+        .map((r) => r.email);
+
       if (validEmails.length > 0) {
         addRecipientsToSender(validEmails);
         toast.success(
@@ -187,7 +213,7 @@ function Verify() {
         </h1>
         <p className="mt-4 text-lg text-muted-foreground">
           Paste addresses or import a file and Email Shop checks the format, whether the domain
-          exists and whether it can receive email.
+          exists and whether it can receive email. Outlook, Office 365/465, and Gmail are automatically removed.
         </p>
       </section>
 
@@ -241,15 +267,26 @@ function Verify() {
               Import file (.csv, .txt)
             </Button>
             {list.length > 0 && (
-              <Button
-                type="button"
-                size="lg"
-                variant="outline"
-                disabled={run.isPending}
-                onClick={() => setText("")}
-              >
-                Clear list
-              </Button>
+              <>
+                <Button
+                  type="button"
+                  size="lg"
+                  variant="outline"
+                  disabled={run.isPending}
+                  onClick={handleCleanBlocked}
+                >
+                  Remove Gmail &amp; Outlook
+                </Button>
+                <Button
+                  type="button"
+                  size="lg"
+                  variant="outline"
+                  disabled={run.isPending}
+                  onClick={() => setText("")}
+                >
+                  Clear list
+                </Button>
+              </>
             )}
             <Button
               type="submit"
@@ -289,7 +326,9 @@ function Verify() {
                     "email-shop-valid.csv",
                     toCsv([
                       ["Email"],
-                      ...results.filter((r) => r.status === "valid").map((r) => [r.email]),
+                      ...results
+                        .filter((r) => r.status === "valid" && !isBlockedProvider(r.email))
+                        .map((r) => [r.email]),
                     ]),
                   )
                 }

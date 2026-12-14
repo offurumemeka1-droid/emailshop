@@ -1,4 +1,4 @@
-// Client-safe email helpers shared by the extractor and the verifier.
+// Client-safe email helpers shared by the extractor, verifier and sender.
 
 const EMAIL_RE =
   /[a-z0-9][a-z0-9._%+-]{0,63}@(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,24}/gi;
@@ -16,11 +16,40 @@ const JUNK_DOMAINS = new Set([
   "email.com", "sentry.io", "wixpress.com", "sentry.wixpress.com", "sentry-next.wixpress.com",
 ]);
 
-/** Gmail and Outlook mailboxes (Outlook includes its Hotmail, Live and MSN addresses). */
+/**
+ * Checks whether an email belongs to Gmail, Outlook (Hotmail/Live/MSN),
+ * or Office 365 / Office 465 / Microsoft 365.
+ */
 export function isBlockedProvider(email: string): boolean {
-  const domain = email.toLowerCase().split("@")[1] ?? "";
-  if (domain === "gmail.com" || domain === "googlemail.com" || domain === "msn.com") return true;
-  return /^(outlook|hotmail|live)\.[a-z]{2,3}(\.[a-z]{2})?$/.test(domain);
+  const parts = email.toLowerCase().split("@");
+  if (parts.length !== 2) return false;
+  const domain = (parts[1] ?? "").trim();
+  if (!domain) return false;
+
+  // Gmail and Googlemail
+  if (domain === "gmail.com" || domain === "googlemail.com" || /^gmail\.[a-z]{2,3}(\.[a-z]{2})?$/.test(domain)) {
+    return true;
+  }
+
+  // Outlook, Hotmail, Live, MSN
+  if (domain === "msn.com" || /^(outlook|hotmail|live)\.[a-z]{2,3}(\.[a-z]{2})?$/.test(domain)) {
+    return true;
+  }
+
+  // Office 365, Office 465, Microsoft 365 and onmicrosoft.com
+  if (
+    domain === "office365.com" ||
+    domain === "office465.com" ||
+    domain === "o365.com" ||
+    domain === "microsoft365.com" ||
+    domain === "onmicrosoft.com" ||
+    domain.endsWith(".onmicrosoft.com") ||
+    /^(office365|office465|o365|microsoft365)\.[a-z]{2,3}(\.[a-z]{2})?$/.test(domain)
+  ) {
+    return true;
+  }
+
+  return false;
 }
 
 export function isValidEmailSyntax(email: string): boolean {
@@ -44,7 +73,7 @@ function normalize(text: string): string {
 
 export type ExtractResult = { emails: string[]; blocked: number };
 
-/** Finds unique addresses in any text, leaving out Gmail and Outlook ones. */
+/** Finds unique addresses in any text, leaving out Gmail, Outlook and Office 365/465 ones. */
 export function extractEmails(text: string): ExtractResult {
   const found = new Set<string>();
   const blocked = new Set<string>();

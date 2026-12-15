@@ -64,8 +64,8 @@ function SendPage() {
   }));
   const [recipientsText, setRecipientsText] = useState<string>(() => savedDraft?.recipients ?? "");
   
-  // Default pause between emails set to 3s
-  const [pauseSeconds, setPauseSeconds] = useState<(typeof PAUSE_CHOICES)[number]>(3);
+  // Default pause between emails set to 1s for faster sending
+  const [pauseSeconds, setPauseSeconds] = useState<(typeof PAUSE_CHOICES)[number]>(1);
   const [testRecipient, setTestRecipient] = useState("");
   const [showPreview, setShowPreview] = useState(false);
   const [sendingTest, setSendingTest] = useState(false);
@@ -148,7 +148,7 @@ function SendPage() {
           smtp: validSmtp,
           letter: validLetter,
           recipients: recipients.slice(0, SENDER_LIMIT),
-          pauseMs: pauseSeconds * 1000,
+          pauseMs: Math.round(pauseSeconds * 1000),
         },
       });
     },
@@ -298,7 +298,22 @@ function SendPage() {
   const sent = activeJob?.sent_count ?? 0;
   const failed = outcomes.filter((o) => !o.ok);
   const totalRecipients = activeJob?.total_recipients ?? 0;
-  const progressPercent = totalRecipients > 0 ? Math.round(((sent + failed.length) / totalRecipients) * 100) : 0;
+  const totalProcessed = sent + failed.length;
+  const progressPercent = totalRecipients > 0 ? Math.min(100, Math.round((totalProcessed / totalRecipients) * 100)) : 0;
+
+  // Accurate status title
+  const statusTitle =
+    activeJob?.status === "running"
+      ? "Sending in background..."
+      : activeJob?.status === "queued"
+        ? "Queued..."
+        : activeJob?.status === "finished"
+          ? failed.length > 0
+            ? "Sending finished with some failed emails"
+            : totalProcessed < totalRecipients
+              ? "Partially sent (stopped early)"
+              : "Sending complete"
+          : `Stopped (${activeJob?.status})`;
 
   return (
     <main className="mx-auto max-w-4xl px-4 py-8">
@@ -320,23 +335,17 @@ function SendPage() {
                     activeJob.status === "running" || activeJob.status === "queued"
                       ? "bg-primary animate-pulse"
                       : activeJob.status === "finished"
-                        ? "bg-green-600"
+                        ? failed.length > 0
+                          ? "bg-amber-500"
+                          : "bg-green-600"
                         : "bg-destructive"
                   }`}
                 />
-                <h2 className="text-base font-semibold capitalize">
-                  {activeJob.status === "running"
-                    ? "Sending in background..."
-                    : activeJob.status === "queued"
-                      ? "Queued..."
-                      : activeJob.status === "finished"
-                        ? "Sending complete"
-                        : `Stopped (${activeJob.status})`}
-                </h2>
+                <h2 className="text-base font-semibold">{statusTitle}</h2>
               </div>
               <p className="mt-1 text-xs text-muted-foreground">
                 {isBackgroundBusy
-                  ? "You can close this tab anytime. Sending will continue on the server."
+                  ? "You can close this tab anytime. Sending will continue on the server in batches of 50."
                   : `Finished at ${new Date(activeJob.updated_at).toLocaleTimeString()}`}
               </p>
             </div>
@@ -356,7 +365,7 @@ function SendPage() {
 
           <div className="mt-4">
             <div className="flex justify-between text-xs text-muted-foreground">
-              <span>{sent + failed.length} / {totalRecipients} emails processed</span>
+              <span>{totalProcessed} / {totalRecipients} emails processed</span>
               <span>{progressPercent}%</span>
             </div>
             <div className="mt-1.5 h-2 w-full overflow-hidden rounded-full bg-secondary">

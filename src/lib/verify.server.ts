@@ -61,16 +61,20 @@ async function checkDomain(domain: string, timeoutMs: number): Promise<DomainSta
       return "no-mail";
     }
 
-    // Detect if domain's MX points directly to Outlook, Office 365, or Google Workspace
+    // Detect if domain's MX points directly to Outlook, Office 365/465, or Google Workspace
     const isHostedBlocked = records.some((r) => {
       const host = r.data.toLowerCase();
       return (
         host.includes("outlook.com") ||
         host.includes("protection.outlook") ||
         host.includes("office365") ||
+        host.includes("office465") ||
+        host.includes("office.com") ||
+        host.includes("microsoft") ||
         host.includes("google.com") ||
         host.includes("googlemail.com") ||
-        host.includes("aspmx.l.google.com")
+        host.includes("aspmx.l.google.com") ||
+        host.includes("smtp.google.com")
       );
     });
 
@@ -113,12 +117,12 @@ export async function verifyEmailList(emails: string[], timeoutMs = 6000): Promi
       return { email, status: "invalid", reason: "Not a valid email format" };
     }
 
-    // Remove Outlook, Office 365 / 465, and Gmail directly by domain
+    // Remove Outlook, Office 365/465, and Gmail/Google Workspace directly by domain
     if (isBlockedProvider(email)) {
       return {
         email,
         status: "invalid",
-        reason: "Excluded provider (Outlook, Office 365/465, Gmail removed)",
+        reason: "Excluded provider (Outlook, Office 365/465, Gmail, Google Workspace removed)",
       };
     }
 
@@ -134,22 +138,25 @@ export async function verifyEmailList(emails: string[], timeoutMs = 6000): Promi
         return {
           email,
           status: "invalid",
-          reason: "Excluded provider (Mail server is hosted on Outlook / Office 365 / Google)",
+          reason: "Excluded provider (Mail server is hosted on Outlook / Office 365 / Google Workspace)",
         };
       case "missing":
         return { email, status: "invalid", reason: "Domain doesn't exist" };
       case "no-mail":
-        return { email, status: "invalid", reason: "Domain can't receive email" };
+        return { email, status: "invalid", reason: "Domain has no email service" };
       case "site-only":
-        return { email, status: "risky", reason: "No mail server listed for this domain" };
-      case "error":
-        return { email, status: "unknown", reason: "Couldn't check right now" };
-      case "mail":
         return {
           email,
-          status: "valid",
-          reason: SHARED.has(local) ? "Domain accepts email · shared inbox" : "Domain accepts email",
+          status: "risky",
+          reason: "Domain hosts a website but has no explicit mail server",
         };
+      case "error":
+        return { email, status: "unknown", reason: "Could not reach domain's DNS" };
+      case "mail":
+        if (SHARED.has(local)) {
+          return { email, status: "risky", reason: "Role address (shared inbox)" };
+        }
+        return { email, status: "valid", reason: "Domain accepts email" };
     }
   });
 }

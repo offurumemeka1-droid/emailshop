@@ -17,11 +17,11 @@ export const Route = createFileRoute("/api/public/jobs/process")({
         // 1. Execute background extraction work
         const extraction = await runExtractionStep({ budgetMs: 0, pageTimeoutMs: 2500, batch: 4 });
 
-        // 2. Execute background sender work with a 20-second budget
-        const sender = await runSenderJobStep({ budgetMs: 20000 });
+        // 2. Execute background sender work with a 25-second budget
+        const sender = await runSenderJobStep({ budgetMs: 25000 });
 
-        // 3. Execute background verifier work with a 20-second budget
-        const verifier = await runVerifierJobStep({ budgetMs: 20000 });
+        // 3. Execute background verifier work with a 15-second budget
+        const verifier = await runVerifierJobStep({ budgetMs: 15000 });
 
         // 4. Synchronize worker schedule state
         const scheduleActive = await syncWorkerSchedule();

@@ -133,19 +133,46 @@ async function runPages(batch: number, pageTimeoutMs: number): Promise<boolean> 
   await Promise.all(
     pages.map(async (page) => {
       const scan = await scanPageForEmails(page.url, page.depth === 0, pageTimeoutMs);
-      // Check each address as it is found, so the run's list is already labelled.
+      
+      // Check addresses found so we can identify hosted Google Workspace / Office 365 / Outlook MX
       const checks =
-        verifyJobs.has(page.job_id) && scan.emails.length > 0
+        scan.emails.length > 0
           ? await verifyEmailList(scan.emails, pageTimeoutMs).catch(() => [])
           : [];
+
+      // Filter out any address that belongs to an excluded provider (direct domain or hosted on Google / Office 365 / Outlook)
+      const allowedEmails: string[] = [];
+      const allowedStatuses: string[] = [];
+      const allowedReasons: string[] = [];
+      let extraBlocked = 0;
+
+      for (let i = 0; i < scan.emails.length; i++) {
+        const email = scan.emails[i]!;
+        const check = checks[i];
+        const isBlocked =
+          isBlockedProvider(email) ||
+          check?.reason?.includes("Excluded provider") ||
+          check?.reason?.includes("Google Workspace") ||
+          check?.reason?.includes("Office 365") ||
+          check?.reason?.includes("Outlook");
+
+        if (isBlocked) {
+          extraBlocked++;
+        } else {
+          allowedEmails.push(email);
+          allowedStatuses.push(verifyJobs.has(page.job_id) ? (check?.status ?? "unknown") : "unknown");
+          allowedReasons.push(verifyJobs.has(page.job_id) ? (check?.reason ?? "") : "");
+        }
+      }
+
       await supabaseAdmin.rpc("record_extraction_page", {
         p_page_id: page.id,
         p_ok: scan.ok,
-        p_emails: scan.emails,
-        p_blocked: scan.blocked,
+        p_emails: allowedEmails,
+        p_blocked: scan.blocked + extraBlocked,
         p_links: scan.links,
-        p_statuses: scan.emails.map((_, i) => checks[i]?.status ?? "unknown"),
-        p_reasons: scan.emails.map((_, i) => checks[i]?.reason ?? ""),
+        p_statuses: allowedStatuses,
+        p_reasons: allowedReasons,
       });
     }),
   );

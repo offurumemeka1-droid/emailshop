@@ -1,6 +1,7 @@
 import { supabaseAdmin } from "@/integrations/supabase/client.server";
 import { verifyEmailList } from "./verify.server";
 import type { VerifyResult } from "./emails";
+import { syncWorkerSchedule } from "./worker-schedule.server";
 
 export type VerifierJobRow = {
   id: string;
@@ -22,10 +23,10 @@ export type VerifierJobRow = {
 const VERIFY_BATCH = 25;
 const activeJobsInFlight = new Set<string>();
 
-/** Executes one batch of email verifications for the oldest active job. */
-export async function runVerifierJobStep(): Promise<{ active: boolean; doneBatch: boolean }> {
+/** Executes one atomic batch of email verifications for the oldest active job. */
+async function processSingleVerifierBatch(): Promise<{ active: boolean; doneBatch: boolean }> {
   // 1. Find the oldest queued or running verifier job
-  const { data: job, error } = await supabaseAdmin
+  const { data: job, error } = await (supabaseAdmin as any)
     .from("verifier_jobs")
     .select("*")
     .in("status", ["queued", "running"])
@@ -33,11 +34,17 @@ export async function runVerifierJobStep(): Promise<{ active: boolean; doneBatch
     .limit(1)
     .maybeSingle();
 
-  if (error || !job) return { active: false, doneBatch: false };
+  if (error || !job) {
+    await syncWorkerSchedule();
+    return { active: false, doneBatch: false };
+  }
 
   const currentJob = job as VerifierJobRow;
 
-  if (currentJob.status === "stopped") return { active: false, doneBatch: false };
+  if (currentJob.status === "stopped") {
+    await syncWorkerSchedule();
+    return { active: false, doneBatch: false };
+  }
 
   // In-process lock to guard against overlapping execution on the same server instance
   if (activeJobsInFlight.has(currentJob.id)) {
@@ -49,13 +56,14 @@ export async function runVerifierJobStep(): Promise<{ active: boolean; doneBatch
 
   // If completed, finalize the job
   if (batch.length === 0 || startIdx >= currentJob.emails.length) {
-    await supabaseAdmin
+    await (supabaseAdmin as any)
       .from("verifier_jobs")
       .update({
         status: "finished",
         updated_at: new Date().toISOString(),
       })
       .eq("id", currentJob.id);
+    await syncWorkerSchedule();
     return { active: false, doneBatch: true };
   }
 
@@ -63,7 +71,7 @@ export async function runVerifierJobStep(): Promise<{ active: boolean; doneBatch
 
   // ATOMIC RESERVATION:
   // Advance next_index with a conditional lock so concurrent workers don't duplicate checks
-  const { data: claimed, error: claimError } = await supabaseAdmin
+  const { data: claimed, error: claimError } = await (supabaseAdmin as any)
     .from("verifier_jobs")
     .update({
       status: "running",
@@ -99,20 +107,21 @@ export async function runVerifierJobStep(): Promise<{ active: boolean; doneBatch
     }
 
     // 3. Re-read and append results
-    const { data: freshJob } = await supabaseAdmin
+    const { data: freshJob } = await (supabaseAdmin as any)
       .from("verifier_jobs")
       .select("results, valid_count, risky_count, invalid_count, unknown_count, status")
       .eq("id", currentJob.id)
       .single();
 
     if (!freshJob || freshJob.status === "stopped") {
+      await syncWorkerSchedule();
       return { active: false, doneBatch: true };
     }
 
     const mergedResults = [...(freshJob.results ?? []), ...batchResults];
     const isCompleted = newIndex >= currentJob.emails.length;
 
-    await supabaseAdmin
+    await (supabaseAdmin as any)
       .from("verifier_jobs")
       .update({
         status: isCompleted ? "finished" : "running",
@@ -125,6 +134,10 @@ export async function runVerifierJobStep(): Promise<{ active: boolean; doneBatch
       })
       .eq("id", currentJob.id);
 
+    if (isCompleted) {
+      await syncWorkerSchedule();
+    }
+
     return { active: !isCompleted, doneBatch: true };
   } catch (err) {
     console.error("Verifier job step failed:", err);
@@ -132,4 +145,22 @@ export async function runVerifierJobStep(): Promise<{ active: boolean; doneBatch
   } finally {
     activeJobsInFlight.delete(currentJob.id);
   }
+}
+
+/**
+ * Runs verifier work with an optional time budget (in milliseconds).
+ * When running in the background, it loops through batches of 25 emails
+ * while time remains so large lists verify rapidly without stalling.
+ */
+export async function runVerifierJobStep(opts?: { budgetMs?: number }): Promise<{ active: boolean; doneBatch: boolean }> {
+  const budgetMs = opts?.budgetMs ?? 0;
+  const deadline = Date.now() + budgetMs;
+
+  let lastResult = await processSingleVerifierBatch();
+
+  while (lastResult.active && lastResult.doneBatch && Date.now() < deadline) {
+    lastResult = await processSingleVerifierBatch();
+  }
+
+  return lastResult;
 }

@@ -4,6 +4,7 @@ import { supabaseAdmin } from "@/integrations/supabase/client.server";
 import { letterSchema, SEND_BATCH, smtpSchema } from "./mail";
 import { sendLetters } from "./smtp.server";
 import { runSenderJobStep } from "./sender-jobs.server";
+import { ensureWorkerActive, syncWorkerSchedule } from "./worker-schedule.server";
 
 const batchInput = z.object({
   smtp: smtpSchema,
@@ -25,7 +26,7 @@ const startJobInput = z.object({
   pauseMs: z.number().int().min(0).max(5000),
 });
 
-/** Creates a background sender job and triggers execution. */
+/** Creates a background sender job, activates background worker, and begins execution. */
 export const startSenderJob = createServerFn({ method: "POST" })
   .inputValidator((d) => startJobInput.parse(d))
   .handler(async ({ data }) => {
@@ -63,8 +64,13 @@ export const startSenderJob = createServerFn({ method: "POST" })
 
     if (error || !job) throw new Error("Could not create sending job.");
 
-    // Fire initial batch right away
-    void runSenderJobStep().catch(() => {});
+    // 3. Ensure the automated background schedule is awake
+    await ensureWorkerActive();
+
+    // 4. Fire first batch immediately with a 30s budget
+    void runSenderJobStep({ budgetMs: 30000 }).catch((err) => {
+      console.error("Initial sender batch error:", err);
+    });
 
     return { jobId: job.id };
   });
@@ -87,7 +93,7 @@ export const getActiveSenderJob = createServerFn({ method: "GET" })
 /** Nudge the background sender processor (called while the site is open). */
 export const nudgeSenderProcessor = createServerFn({ method: "POST" })
   .handler(async () => {
-    return runSenderJobStep();
+    return runSenderJobStep({ budgetMs: 15000 });
   });
 
 /** Halts a running sender job. */
@@ -100,6 +106,7 @@ export const stopSenderJob = createServerFn({ method: "POST" })
       .eq("id", data.jobId)
       .eq("owner_key", data.ownerKey);
 
+    await syncWorkerSchedule();
     return { ok: true };
   });
 

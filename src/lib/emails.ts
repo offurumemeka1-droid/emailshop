@@ -17,7 +17,7 @@ const JUNK_DOMAINS = new Set([
 ]);
 
 /**
- * Checks whether an email belongs to Gmail, Outlook (Hotmail/Live/MSN),
+ * Checks whether an email belongs to Gmail, Google Workspace, Outlook (Hotmail/Live/MSN),
  * or Office 365 / Office 465 / Microsoft 365.
  */
 export function isBlockedProvider(email: string): boolean {
@@ -26,8 +26,18 @@ export function isBlockedProvider(email: string): boolean {
   const domain = (parts[1] ?? "").trim();
   if (!domain) return false;
 
-  // Gmail and Googlemail
-  if (domain === "gmail.com" || domain === "googlemail.com" || /^gmail\.[a-z]{2,3}(\.[a-z]{2})?$/.test(domain)) {
+  // Gmail, Googlemail, Google, and Google Workspace direct domains
+  if (
+    domain === "gmail.com" ||
+    domain === "googlemail.com" ||
+    domain === "google.com" ||
+    domain === "googleworkspace.com" ||
+    domain.endsWith(".google.com") ||
+    domain.endsWith(".googleworkspace.com") ||
+    /^gmail\.[a-z]{2,3}(\.[a-z]{2})?$/.test(domain) ||
+    /^googlemail\.[a-z]{2,3}(\.[a-z]{2})?$/.test(domain) ||
+    /^google\.[a-z]{2,3}(\.[a-z]{2})?$/.test(domain)
+  ) {
     return true;
   }
 
@@ -36,14 +46,17 @@ export function isBlockedProvider(email: string): boolean {
     return true;
   }
 
-  // Office 365, Office 465, Microsoft 365 and onmicrosoft.com
+  // Office 365, Office 465, Microsoft 365, Office.com, and onmicrosoft.com
   if (
     domain === "office365.com" ||
     domain === "office465.com" ||
     domain === "o365.com" ||
     domain === "microsoft365.com" ||
+    domain === "office.com" ||
     domain === "onmicrosoft.com" ||
     domain.endsWith(".onmicrosoft.com") ||
+    domain.endsWith(".office365.com") ||
+    domain.endsWith(".office.com") ||
     /^(office365|office465|o365|microsoft365)\.[a-z]{2,3}(\.[a-z]{2})?$/.test(domain)
   ) {
     return true;
@@ -73,7 +86,7 @@ function normalize(text: string): string {
 
 export type ExtractResult = { emails: string[]; blocked: number };
 
-/** Finds unique addresses in any text, leaving out Gmail, Outlook and Office 365/465 ones. */
+/** Finds unique addresses in any text, leaving out Gmail, Outlook, Google Workspace and Office 365/465 ones. */
 export function extractEmails(text: string): ExtractResult {
   const found = new Set<string>();
   const blocked = new Set<string>();

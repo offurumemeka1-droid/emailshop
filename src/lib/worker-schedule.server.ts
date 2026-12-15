@@ -14,22 +14,33 @@ export async function syncWorkerSchedule(): Promise<boolean> {
       .in("status", ["queued", "running"]);
 
     // 2. Check for active sender jobs
-    const { count: senderCount } = await supabaseAdmin
-      .from("sender_jobs")
-      .select("*", { count: "exact", head: true })
-      .in("status", ["queued", "running"]);
+    let senderCount = 0;
+    try {
+      const { count } = await (supabaseAdmin as any)
+        .from("sender_jobs")
+        .select("*", { count: "exact", head: true })
+        .in("status", ["queued", "running"]);
+      senderCount = count ?? 0;
+    } catch {
+      senderCount = 0;
+    }
 
-    // 3. Check for active verifier jobs (if table exists)
-    const { count: verifierCount } = await supabaseAdmin
-      .from("verifier_jobs")
-      .select("*", { count: "exact", head: true })
-      .in("status", ["queued", "running"])
-      .catch(() => ({ count: 0 }));
+    // 3. Check for active verifier jobs
+    let verifierCount = 0;
+    try {
+      const { count } = await (supabaseAdmin as any)
+        .from("verifier_jobs")
+        .select("*", { count: "exact", head: true })
+        .in("status", ["queued", "running"]);
+      verifierCount = count ?? 0;
+    } catch {
+      verifierCount = 0;
+    }
 
     const isAnyActive =
       (extractionCount ?? 0) > 0 ||
-      (senderCount ?? 0) > 0 ||
-      (verifierCount ?? 0) > 0;
+      senderCount > 0 ||
+      verifierCount > 0;
 
     await supabaseAdmin.rpc("set_extraction_worker", { p_active: isAnyActive });
     return isAnyActive;

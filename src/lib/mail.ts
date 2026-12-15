@@ -2,9 +2,9 @@
 import { z } from "zod";
 
 export const SENDER_LIMIT = 100_000;
-/** Recipients sent over one SMTP connection per server call. */
-export const SEND_BATCH = 10;
-export const PAUSE_CHOICES = [0, 1, 3, 5] as const;
+/** Recipients sent over one SMTP connection per server call (increased to 50 for high throughput). */
+export const SEND_BATCH = 50;
+export const PAUSE_CHOICES = [0, 0.5, 1, 3, 5] as const;
 
 const noBreaks = (s: string) => !/[\r\n]/.test(s);
 

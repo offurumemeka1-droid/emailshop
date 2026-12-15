@@ -10,7 +10,7 @@ const batchInput = z.object({
   smtp: smtpSchema,
   letter: letterSchema,
   recipients: z.array(z.string().email().max(320)).min(1).max(SEND_BATCH),
-  pauseMs: z.number().int().min(0).max(5000),
+  pauseMs: z.number().min(0).max(5000),
 });
 
 /** Direct one-batch send (used by single test emails). */
@@ -23,7 +23,7 @@ const startJobInput = z.object({
   smtp: smtpSchema,
   letter: letterSchema,
   recipients: z.array(z.string().email().max(320)).min(1),
-  pauseMs: z.number().int().min(0).max(5000),
+  pauseMs: z.number().min(0).max(5000),
 });
 
 /** Creates a background sender job, activates background worker, and begins execution. */

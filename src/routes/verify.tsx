@@ -251,7 +251,7 @@ function Verify() {
     const header = ["Email", "Status", "Reason"];
     const rows = results.map((r) => [r.email, r.status, r.reason || ""]);
     const csv = toCsv([header, ...rows]);
-    downloadText(`email-verification-${new Date().toISOString().slice(0, 10)}.csv`, csv, "text/csv");
+    downloadText(`email-verification-${new Date().toISOString().slice(0, 10)}.csv`, csv);
   };
 
   return (

@@ -1,3 +1,4 @@
+import { syncWorkerSchedule } from "./worker-schedule.server";
 import { supabaseAdmin } from "@/integrations/supabase/client.server";
 import { scanPageForEmails } from "./extract.server";
 import { searchBrave, BraveKeyMissingError, BraveQuotaError } from "./brave-search.server";
@@ -168,10 +169,11 @@ export async function runExtractionStep(opts: {
     if (!worked || Date.now() < deadline) worked = (await runSearch()) || worked;
   } while (worked && Date.now() < deadline);
 
-  // New: Does not turn off the worker if sender or verifier jobs are still running
-const { data: running } = await supabaseAdmin.rpc("finish_extraction_jobs");
-await syncWorkerSchedule();
-return { running: running ?? 0 };
+     // New: Does not turn off the worker if sender or verifier jobs are still running
+  const { data: running } = await supabaseAdmin.rpc("finish_extraction_jobs");
+  await syncWorkerSchedule();
+  return { running: running ?? 0 };
+// MISSING: } to close runExtractionStep!
 
 export async function createJob(input: {
   ownerKey: string;

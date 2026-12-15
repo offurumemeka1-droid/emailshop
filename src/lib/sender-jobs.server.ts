@@ -1,6 +1,7 @@
 import { supabaseAdmin } from "@/integrations/supabase/client.server";
 import { SEND_BATCH, type Letter, type SmtpSettings } from "./mail";
 import { sendLetters } from "./smtp.server";
+import { syncWorkerSchedule } from "./worker-schedule.server";
 
 export type SenderJobRow = {
   id: string;
@@ -33,9 +34,9 @@ export type SenderJobRow = {
 // In-process lock to guard against overlapping invocations on the same server instance
 const activeJobsInFlight = new Set<string>();
 
-/** Executes one batch of emails for the oldest active sender job. */
-export async function runSenderJobStep(): Promise<{ active: boolean; doneBatch: boolean }> {
-  // 1. Fetch an active job
+/** Executes one atomic batch of emails for the oldest active sender job. */
+async function processSingleBatch(): Promise<{ active: boolean; doneBatch: boolean }> {
+  // 1. Fetch the oldest active job
   const { data: job, error } = await supabaseAdmin
     .from("sender_jobs")
     .select("*")
@@ -44,12 +45,19 @@ export async function runSenderJobStep(): Promise<{ active: boolean; doneBatch: 
     .limit(1)
     .maybeSingle();
 
-  if (error || !job) return { active: false, doneBatch: false };
+  if (error || !job) {
+    await syncWorkerSchedule();
+    return { active: false, doneBatch: false };
+  }
 
   const currentJob = job as SenderJobRow;
 
   // Check if stopped or missing credentials
-  if (currentJob.status === "stopped") return { active: false, doneBatch: false };
+  if (currentJob.status === "stopped") {
+    await syncWorkerSchedule();
+    return { active: false, doneBatch: false };
+  }
+
   if (!currentJob.smtp_password) {
     await supabaseAdmin
       .from("sender_jobs")
@@ -59,6 +67,7 @@ export async function runSenderJobStep(): Promise<{ active: boolean; doneBatch: 
         updated_at: new Date().toISOString(),
       })
       .eq("id", currentJob.id);
+    await syncWorkerSchedule();
     return { active: false, doneBatch: false };
   }
 
@@ -71,27 +80,24 @@ export async function runSenderJobStep(): Promise<{ active: boolean; doneBatch: 
   const batch = currentJob.recipients.slice(startIdx, startIdx + SEND_BATCH);
 
   if (batch.length === 0 || startIdx >= currentJob.recipients.length) {
-    // Check if all outcomes have arrived before marking as finished
-    if ((currentJob.outcomes?.length ?? 0) >= currentJob.recipients.length) {
-      await supabaseAdmin
-        .from("sender_jobs")
-        .update({
-          status: "finished",
-          smtp_password: null,
-          updated_at: new Date().toISOString(),
-        })
-        .eq("id", currentJob.id);
-      return { active: false, doneBatch: true };
-    }
-    return { active: true, doneBatch: false };
+    // All recipients processed; mark finished and purge password
+    await supabaseAdmin
+      .from("sender_jobs")
+      .update({
+        status: "finished",
+        smtp_password: null,
+        updated_at: new Date().toISOString(),
+      })
+      .eq("id", currentJob.id);
+    await syncWorkerSchedule();
+    return { active: false, doneBatch: true };
   }
 
   const newIndex = startIdx + batch.length;
 
   // ATOMIC RESERVATION:
-  // Immediately advance next_index in the database before starting the SMTP connection.
-  // The .eq("next_index", startIdx) conditional check ensures that if another worker or
-  // nudge arrives at the same time, it matches 0 rows and safely exits without duplicating.
+  // Immediately advance next_index in database before opening SMTP.
+  // The .eq("next_index", startIdx) ensures concurrent invocations match 0 rows and exit.
   const { data: claimed, error: claimError } = await supabaseAdmin
     .from("sender_jobs")
     .update({
@@ -105,14 +111,12 @@ export async function runSenderJobStep(): Promise<{ active: boolean; doneBatch: 
     .maybeSingle();
 
   if (claimError || !claimed) {
-    // Another worker or nudge already claimed this batch
     return { active: true, doneBatch: false };
   }
 
   activeJobsInFlight.add(currentJob.id);
 
   try {
-    // 2. Assemble settings & letter
     const smtp: SmtpSettings = {
       host: currentJob.smtp_host,
       port: currentJob.smtp_port,
@@ -131,7 +135,7 @@ export async function runSenderJobStep(): Promise<{ active: boolean; doneBatch: 
       emailUrl: currentJob.email_url,
     };
 
-    // 3. Send batch over SMTP
+    // Send batch over SMTP with configured pause
     const batchResult = await sendLetters(smtp, letter, batch, currentJob.pause_ms);
     const outcomes = batchResult.error
       ? batch.map((email) => ({ email, ok: false, error: batchResult.error ?? "Connection failed." }))
@@ -166,8 +170,31 @@ export async function runSenderJobStep(): Promise<{ active: boolean; doneBatch: 
       })
       .eq("id", currentJob.id);
 
+    if (isFinished) {
+      await syncWorkerSchedule();
+    }
+
     return { active: !isFinished, doneBatch: true };
   } finally {
     activeJobsInFlight.delete(currentJob.id);
   }
+}
+
+/**
+ * Runs sender work with an optional time budget (in milliseconds).
+ * When running in the background, it loops through batches until either
+ * the budget expires or the queue completes.
+ */
+export async function runSenderJobStep(opts?: { budgetMs?: number }): Promise<{ active: boolean; doneBatch: boolean }> {
+  const budgetMs = opts?.budgetMs ?? 0;
+  const deadline = Date.now() + budgetMs;
+
+  let lastResult = await processSingleBatch();
+
+  // If budget was provided, continue processing subsequent batches while time remains
+  while (lastResult.active && lastResult.doneBatch && Date.now() < deadline) {
+    lastResult = await processSingleBatch();
+  }
+
+  return lastResult;
 }

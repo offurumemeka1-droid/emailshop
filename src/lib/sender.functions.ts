@@ -1,7 +1,7 @@
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
 import { supabaseAdmin } from "@/integrations/supabase/client.server";
-import { letterSchema, SEND_BATCH, smtpSchema } from "./mail";
+import { DEFAULT_BATCH_COOLDOWN_SECONDS, letterSchema, SEND_BATCH, smtpSchema } from "./mail";
 import { sendLetters } from "./smtp.server";
 import { runSenderJobStep } from "./sender-jobs.server";
 import { ensureWorkerActive, syncWorkerSchedule } from "./worker-schedule.server";
@@ -24,6 +24,7 @@ const startJobInput = z.object({
   letter: letterSchema,
   recipients: z.array(z.string().email().max(320)).min(1),
   pauseMs: z.number().min(0).max(5000),
+  batchCooldownSeconds: z.number().int().min(0).max(3600).default(DEFAULT_BATCH_COOLDOWN_SECONDS),
 });
 
 /** Creates a background sender job, activates background worker, and begins execution. */
@@ -37,7 +38,7 @@ export const startSenderJob = createServerFn({ method: "POST" })
       .eq("owner_key", data.ownerKey)
       .in("status", ["queued", "running"]);
 
-    // 2. Insert new job
+    // 2. Insert new job with batch cooldown configured
     const { data: job, error } = await supabaseAdmin
       .from("sender_jobs")
       .insert({
@@ -56,8 +57,10 @@ export const startSenderJob = createServerFn({ method: "POST" })
         text: data.letter.text,
         email_url: data.letter.emailUrl,
         pause_ms: data.pauseMs,
+        batch_cooldown_seconds: data.batchCooldownSeconds,
         recipients: data.recipients,
         total_recipients: data.recipients.length,
+        next_index: 0,
       })
       .select("id")
       .single();
@@ -81,7 +84,9 @@ export const getActiveSenderJob = createServerFn({ method: "GET" })
   .handler(async ({ data }) => {
     const { data: job } = await supabaseAdmin
       .from("sender_jobs")
-      .select("id, status, total_recipients, sent_count, failed_count, error_message, outcomes, created_at, updated_at")
+      .select(
+        "id, status, total_recipients, next_index, batch_cooldown_seconds, sent_count, failed_count, error_message, outcomes, created_at, updated_at",
+      )
       .eq("owner_key", data.ownerKey)
       .order("created_at", { ascending: false })
       .limit(1)

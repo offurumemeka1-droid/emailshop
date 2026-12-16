@@ -8,6 +8,8 @@ import { downloadText } from "@/lib/download";
 import { emailsFromCsv, isValidEmailSyntax, parseEmailList, toCsv } from "@/lib/emails";
 import { useOwnerKey } from "@/hooks/use-owner-key";
 import {
+  BATCH_COOLDOWN_CHOICES,
+  DEFAULT_BATCH_COOLDOWN_SECONDS,
   EMPTY_SMTP,
   fillPlaceholders,
   letterSchema,
@@ -63,12 +65,23 @@ function SendPage() {
     emailUrl: savedDraft?.emailUrl ?? "",
   }));
   const [recipientsText, setRecipientsText] = useState<string>(() => savedDraft?.recipients ?? "");
-  
-  // Default pause between emails set to 1s for faster sending
+
+  // Default pause between emails: 1s
   const [pauseSeconds, setPauseSeconds] = useState<(typeof PAUSE_CHOICES)[number]>(1);
+
+  // Default cooldown between 50-email batches: 2 minutes (120 seconds)
+  const [batchCooldownSeconds, setBatchCooldownSeconds] = useState<number>(DEFAULT_BATCH_COOLDOWN_SECONDS);
+
   const [testRecipient, setTestRecipient] = useState("");
   const [showPreview, setShowPreview] = useState(false);
   const [sendingTest, setSendingTest] = useState(false);
+
+  // Countdown timer clock
+  const [now, setNow] = useState(Date.now());
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, []);
 
   // Server functions
   const sendBatch = useServerFn(sendLetterBatch);
@@ -92,7 +105,7 @@ function SendPage() {
   const isBackgroundBusy = activeJob?.status === "queued" || activeJob?.status === "running";
   const isBusy = sendingTest || isBackgroundBusy;
 
-  // Background processor nudger (sequential: only runs next tick after previous finishes)
+  // Background processor nudger (runs sequentially)
   useEffect(() => {
     if (!isBackgroundBusy || !ownerKey) return;
     let cancelled = false;
@@ -105,7 +118,7 @@ function SendPage() {
           queryClient.invalidateQueries({ queryKey: ["sender-job", ownerKey] });
         }
       } catch {
-        // network or server error; next tick will retry
+        // Network or server retry on next tick
       }
       if (!cancelled) {
         timer = setTimeout(tick, 3000);
@@ -149,6 +162,7 @@ function SendPage() {
           letter: validLetter,
           recipients: recipients.slice(0, SENDER_LIMIT),
           pauseMs: Math.round(pauseSeconds * 1000),
+          batchCooldownSeconds,
         },
       });
     },
@@ -301,9 +315,29 @@ function SendPage() {
   const totalProcessed = sent + failed.length;
   const progressPercent = totalRecipients > 0 ? Math.min(100, Math.round((totalProcessed / totalRecipients) * 100)) : 0;
 
+  // Compute cooldown countdown state
+  const jobCooldownSec = (activeJob as any)?.batch_cooldown_seconds ?? DEFAULT_BATCH_COOLDOWN_SECONDS;
+  const nextIdx = (activeJob as any)?.next_index ?? 0;
+  const isBetweenBatches =
+    isBackgroundBusy &&
+    nextIdx > 0 &&
+    nextIdx < totalRecipients &&
+    jobCooldownSec > 0;
+
+  const elapsedSinceUpdateSec = activeJob?.updated_at
+    ? Math.floor((now - new Date(activeJob.updated_at).getTime()) / 1000)
+    : 0;
+  const cooldownRemainingSec = Math.max(0, jobCooldownSec - elapsedSinceUpdateSec);
+  const isCurrentlyWaitingCooldown = isBetweenBatches && cooldownRemainingSec > 0;
+
+  const cooldownMins = Math.floor(cooldownRemainingSec / 60);
+  const cooldownSecs = cooldownRemainingSec % 60;
+  const cooldownTimerText = `${cooldownMins}m ${cooldownSecs.toString().padStart(2, "0")}s`;
+
   // Accurate status title
-  const statusTitle =
-    activeJob?.status === "running"
+  const statusTitle = isCurrentlyWaitingCooldown
+    ? `Batch of 50 finished · Next batch in ${cooldownTimerText}`
+    : activeJob?.status === "running"
       ? "Sending in background..."
       : activeJob?.status === "queued"
         ? "Queued..."
@@ -332,21 +366,25 @@ function SendPage() {
               <div className="flex items-center gap-2">
                 <span
                   className={`inline-block h-2.5 w-2.5 rounded-full ${
-                    activeJob.status === "running" || activeJob.status === "queued"
-                      ? "bg-primary animate-pulse"
-                      : activeJob.status === "finished"
-                        ? failed.length > 0
-                          ? "bg-amber-500"
-                          : "bg-green-600"
-                        : "bg-destructive"
+                    isCurrentlyWaitingCooldown
+                      ? "bg-amber-500 animate-pulse"
+                      : activeJob.status === "running" || activeJob.status === "queued"
+                        ? "bg-primary animate-pulse"
+                        : activeJob.status === "finished"
+                          ? failed.length > 0
+                            ? "bg-amber-500"
+                            : "bg-green-600"
+                          : "bg-destructive"
                   }`}
                 />
                 <h2 className="text-base font-semibold">{statusTitle}</h2>
               </div>
               <p className="mt-1 text-xs text-muted-foreground">
-                {isBackgroundBusy
-                  ? "You can close this tab anytime. Sending will continue on the server in batches of 50."
-                  : `Finished at ${new Date(activeJob.updated_at).toLocaleTimeString()}`}
+                {isCurrentlyWaitingCooldown
+                  ? `Pausing ${Math.round(jobCooldownSec / 60)} minutes between batches to protect your 500/hr limit. You can safely close this page.`
+                  : isBackgroundBusy
+                    ? "Sending on the server in batches of 50. You can close this tab anytime."
+                    : `Finished at ${new Date(activeJob.updated_at).toLocaleTimeString()}`}
               </p>
             </div>
 
@@ -567,7 +605,7 @@ function SendPage() {
         </div>
       </section>
 
-      {/* Recipients */}
+      {/* Recipients and pacing controls */}
       <section className="mb-6 rounded-lg border bg-card p-5 shadow-sm">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h2 className="text-lg font-semibold">Recipients ({recipients.length.toLocaleString()})</h2>
@@ -605,9 +643,9 @@ function SendPage() {
           />
         </div>
 
-        <div className="mt-4 flex flex-wrap items-center gap-4">
+        <div className="mt-4 flex flex-wrap items-center gap-6 border-t pt-4">
           <div className="flex items-center gap-2">
-            <span className="text-sm">Pause between emails:</span>
+            <span className="text-sm text-muted-foreground">Pause between emails:</span>
             <select
               className="h-8 rounded-md border border-input bg-transparent px-2 text-sm"
               value={pauseSeconds}
@@ -617,6 +655,22 @@ function SendPage() {
               {PAUSE_CHOICES.map((s) => (
                 <option key={s} value={s}>
                   {s}s
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div className="flex items-center gap-2">
+            <span className="text-sm text-muted-foreground">Pause between 50-email batches:</span>
+            <select
+              className="h-8 rounded-md border border-input bg-transparent px-2 text-sm"
+              value={batchCooldownSeconds}
+              disabled={isBusy}
+              onChange={(e) => setBatchCooldownSeconds(Number(e.target.value))}
+            >
+              {BATCH_COOLDOWN_CHOICES.map((c) => (
+                <option key={c.value} value={c.value}>
+                  {c.label}
                 </option>
               ))}
             </select>

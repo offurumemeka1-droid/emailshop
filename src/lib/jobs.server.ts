@@ -1,118 +1,155 @@
-// Client-safe email helpers shared by the extractor, verifier and sender.
+import { isBlockedProvider, isValidEmailSyntax, type VerifyResult } from "./emails";
 
-const EMAIL_RE =
-  /[a-z0-9][a-z0-9._%+-]{0,63}@(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,24}/gi;
-
-const STRICT_RE =
-  /^[a-z0-9!#$%&'*+/=?^_`{|}~-]+(?:\.[a-z0-9!#$%&'*+/=?^_`{|}~-]+)*@(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,24}$/i;
-
-const FILE_ENDINGS = new Set([
-  "png", "jpg", "jpeg", "gif", "svg", "webp", "avif", "ico", "bmp",
-  "css", "js", "json", "map", "woff", "ttf", "otf", "eot", "mp", "pdf", "html", "php",
+const DISPOSABLE = new Set([
+  "mailinator.com", "guerrillamail.com", "10minutemail.com", "tempmail.com", "temp-mail.org",
+  "yopmail.com", "trashmail.com", "sharklasers.com", "getnada.com", "throwawaymail.com",
+  "dispostable.com", "maildrop.cc", "fakeinbox.com", "mailnesia.com", "tempr.email",
+  "discard.email", "mohmal.com", "emailondeck.com", "mintemail.com", "moakt.com",
 ]);
 
-const JUNK_DOMAINS = new Set([
-  "example.com", "example.org", "example.net", "domain.com", "yourdomain.com",
-  "email.com", "sentry.io", "wixpress.com", "sentry.wixpress.com", "sentry-next.wixpress.com",
+const SHARED = new Set([
+  "info", "admin", "support", "sales", "contact", "hello", "office", "noreply", "no-reply",
+  "postmaster", "webmaster", "billing", "help", "team", "hr", "jobs", "careers", "marketing",
+  "press", "abuse",
 ]);
 
-/**
- * Checks whether an email belongs to Gmail, Outlook (Hotmail/Live/MSN),
- * or Office 365 / Office 465 / Microsoft 365.
- */
-export function isBlockedProvider(email: string): boolean {
-  const parts = email.toLowerCase().split("@");
-  if (parts.length !== 2) return false;
-  const domain = (parts[1] ?? "").trim();
-  if (!domain) return false;
+type DomainState = "mail" | "site-only" | "no-mail" | "missing" | "error" | "blocked-provider";
+type DnsAnswer = { Status?: number; Answer?: { type: number; data: string }[] };
 
-  // Gmail and Googlemail
-  if (domain === "gmail.com" || domain === "googlemail.com" || /^gmail\.[a-z]{2,3}(\.[a-z]{2})?$/.test(domain)) {
-    return true;
+async function dns(domain: string, type: "MX" | "A", timeoutMs: number): Promise<DnsAnswer | null> {
+  try {
+    const res = await fetch(
+      `https://cloudflare-dns.com/dns-query?name=${encodeURIComponent(domain)}&type=${type}`,
+      { headers: { accept: "application/dns-json" }, signal: AbortSignal.timeout(timeoutMs) },
+    );
+    if (res.ok) return (await res.json()) as DnsAnswer;
+  } catch {
+    // lookup service unreachable; use built-in resolver below
+  }
+  return builtInDns(domain, type);
+}
+
+/** Backup for environments where the DNS-over-HTTPS endpoint cannot be reached. */
+async function builtInDns(domain: string, type: "MX" | "A"): Promise<DnsAnswer | null> {
+  try {
+    const resolver = await import("node:dns/promises");
+    if (type === "MX") {
+      const records = await resolver.resolveMx(domain);
+      return {
+        Status: 0,
+        Answer: records.map((r) => ({ type: 15, data: `${r.priority} ${r.exchange || ""}.` })),
+      };
+    }
+    const records = await resolver.resolve4(domain);
+    return { Status: 0, Answer: records.map((data) => ({ type: 1, data })) };
+  } catch (error) {
+    const code = (error as { code?: string }).code;
+    if (code === "ENOTFOUND") return { Status: 3 };
+    if (code === "ENODATA") return { Status: 0, Answer: [] };
+    return null;
+  }
+}
+
+async function checkDomain(domain: string, timeoutMs: number): Promise<DomainState> {
+  const mx = await dns(domain, "MX", timeoutMs);
+  if (!mx) return "error";
+  if (mx.Status === 3) return "missing";
+  const records = (mx.Answer ?? []).filter((a) => a.type === 15);
+  if (records.length > 0) {
+    // "0 ." is the RFC standard for "this domain does not accept email".
+    if (records.every((r) => /^\d+\s+\.$/.test(r.data.trim()))) {
+      return "no-mail";
+    }
+
+    // Detect if domain's MX points directly to Outlook, Office 365, or Google Workspace
+    const isHostedBlocked = records.some((r) => {
+      const host = r.data.toLowerCase();
+      return (
+        host.includes("outlook.com") ||
+        host.includes("protection.outlook") ||
+        host.includes("office365") ||
+        host.includes("google.com") ||
+        host.includes("googlemail.com") ||
+        host.includes("aspmx.l.google.com")
+      );
+    });
+
+    if (isHostedBlocked) {
+      return "blocked-provider";
+    }
+
+    return "mail";
   }
 
-  // Outlook, Hotmail, Live, MSN
-  if (domain === "msn.com" || /^(outlook|hotmail|live)\.[a-z]{2,3}(\.[a-z]{2})?$/.test(domain)) {
-    return true;
-  }
-
-  // Office 365, Office 465, Microsoft 365 and onmicrosoft.com
-  if (
-    domain === "office365.com" ||
-    domain === "office465.com" ||
-    domain === "o365.com" ||
-    domain === "microsoft365.com" ||
-    domain === "onmicrosoft.com" ||
-    domain.endsWith(".onmicrosoft.com") ||
-    /^(office365|office465|o365|microsoft365)\.[a-z]{2,3}(\.[a-z]{2})?$/.test(domain)
-  ) {
-    return true;
-  }
-
-  return false;
+  const a = await dns(domain, "A", timeoutMs);
+  if (!a) return "error";
+  return (a.Answer ?? []).some((r) => r.type === 1) ? "site-only" : "no-mail";
 }
 
-export function isValidEmailSyntax(email: string): boolean {
-  if (email.length > 254) return false;
-  const local = email.split("@")[0] ?? "";
-  return local.length <= 64 && STRICT_RE.test(email);
+export async function verifyEmailList(emails: string[], timeoutMs = 6000): Promise<VerifyResult[]> {
+  const domainOf = (email: string) => email.toLowerCase().split("@")[1] ?? "";
+
+  // Only run DNS queries for syntactically valid and non-blocked addresses
+  const todo = [
+    ...new Set(
+      emails
+        .filter((e) => isValidEmailSyntax(e) && !isBlockedProvider(e))
+        .map(domainOf)
+        .filter((d) => !DISPOSABLE.has(d)),
+    ),
+  ];
+
+  const states = new Map<string, DomainState>();
+  await Promise.all(
+    Array.from({ length: Math.min(3, todo.length) }, async () => {
+      for (let domain = todo.pop(); domain; domain = todo.pop()) {
+        states.set(domain, await checkDomain(domain, timeoutMs));
+      }
+    }),
+  );
+
+  return emails.map((email): VerifyResult => {
+    if (!isValidEmailSyntax(email)) {
+      return { email, status: "invalid", reason: "Not a valid email format" };
+    }
+
+    // Remove Outlook, Office 365 / 465, and Gmail directly by domain
+    if (isBlockedProvider(email)) {
+      return {
+        email,
+        status: "invalid",
+        reason: "Excluded provider (Outlook, Office 365/465, Gmail removed)",
+      };
+    }
+
+    const domain = domainOf(email);
+    const local = email.toLowerCase().split("@")[0] ?? "";
+    if (DISPOSABLE.has(domain)) {
+      return { email, status: "risky", reason: "Temporary, throwaway address" };
+    }
+
+    const state = states.get(domain) ?? "error";
+    switch (state) {
+      case "blocked-provider":
+        return {
+          email,
+          status: "invalid",
+          reason: "Excluded provider (Mail server is hosted on Outlook / Office 365 / Google)",
+        };
+      case "missing":
+        return { email, status: "invalid", reason: "Domain doesn't exist" };
+      case "no-mail":
+        return { email, status: "invalid", reason: "Domain can't receive email" };
+      case "site-only":
+        return { email, status: "risky", reason: "No mail server listed for this domain" };
+      case "error":
+        return { email, status: "unknown", reason: "Couldn't check right now" };
+      case "mail":
+        return {
+          email,
+          status: "valid",
+          reason: SHARED.has(local) ? "Domain accepts email · shared inbox" : "Domain accepts email",
+        };
+    }
+  });
 }
-
-/** Undo the common ways pages hide or encode addresses. */
-function normalize(text: string): string {
-  return text
-    .replace(/\\u([0-9a-f]{4})/gi, (_, h: string) => String.fromCharCode(parseInt(h, 16)))
-    .replace(/&#x([0-9a-f]{1,4});/gi, (_, h: string) => String.fromCharCode(parseInt(h, 16)))
-    .replace(/&#(\d{1,5});/g, (_, d: string) => String.fromCharCode(Number(d)))
-    .replace(/&commat;/gi, "@")
-    .replace(/&period;/gi, ".")
-    .replace(/%([0-7][0-9a-f])/gi, (_, h: string) => String.fromCharCode(parseInt(h, 16)))
-    .replace(/\s*[[(]\s*at\s*[\])]\s*/gi, "@")
-    .replace(/\s*[[(]\s*dot\s*[\])]\s*/gi, ".");
-}
-
-export type ExtractResult = { emails: string[]; blocked: number };
-
-/** Finds unique addresses in any text, leaving out Gmail, Outlook and Office 365/465 ones. */
-export function extractEmails(text: string): ExtractResult {
-  const found = new Set<string>();
-  const blocked = new Set<string>();
-  for (const raw of normalize(text).match(EMAIL_RE) ?? []) {
-    const email = raw.toLowerCase().replace(/\.+$/, "");
-    const [local = "", domain = ""] = email.split("@");
-    const ending = domain.split(".").pop() ?? "";
-    if (FILE_ENDINGS.has(ending) || JUNK_DOMAINS.has(domain)) continue;
-    if (/^[0-9a-f]{24,}$/.test(local) || local.includes("..")) continue;
-    if (!isValidEmailSyntax(email)) continue;
-    if (isBlockedProvider(email)) blocked.add(email);
-    else found.add(email);
-  }
-  return { emails: [...found], blocked: blocked.size };
-}
-
-/** Splits a pasted list into unique lowercase entries, keeping malformed ones for the verifier to flag. */
-export function parseEmailList(text: string): string[] {
-  const out = new Set<string>();
-  for (const part of text.split(/[\s,;<>"]+/)) {
-    const value = part.trim().toLowerCase();
-    if (value) out.add(value);
-  }
-  return [...out];
-}
-
-/** Picks the valid addresses out of a CSV (or any text) file, whatever its columns, header or separator. */
-export function emailsFromCsv(text: string): string[] {
-  const out = new Set<string>();
-  for (const part of text.split(/[\s,;|<>"'()]+/)) {
-    const value = part.trim().toLowerCase().replace(/^mailto:/, "").replace(/\.+$/, "");
-    if (value.includes("@") && isValidEmailSyntax(value)) out.add(value);
-  }
-  return [...out];
-}
-
-export function toCsv(rows: string[][]): string {
-  return rows.map((r) => r.map((c) => `"${c.replace(/"/g, '""')}"`).join(",")).join("\n");
-}
-
-export type VerifyStatus = "valid" | "risky" | "invalid" | "unknown";
-export type VerifyResult = { email: string; status: VerifyStatus; reason: string };

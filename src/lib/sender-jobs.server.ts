@@ -1,5 +1,5 @@
 import { supabaseAdmin } from "@/integrations/supabase/client.server";
-import { SEND_BATCH, type Letter, type SmtpSettings } from "./mail";
+import { DEFAULT_BATCH_COOLDOWN_SECONDS, SEND_BATCH, type Letter, type SmtpSettings } from "./mail";
 import { sendLetters } from "./smtp.server";
 import { syncWorkerSchedule } from "./worker-schedule.server";
 
@@ -20,6 +20,7 @@ export type SenderJobRow = {
   text: string;
   email_url: string;
   pause_ms: number;
+  batch_cooldown_seconds?: number;
   recipients: string[];
   next_index: number;
   total_recipients: number;
@@ -34,12 +35,12 @@ export type SenderJobRow = {
 // In-process lock to guard against overlapping invocations on the same server instance
 const activeJobsInFlight = new Set<string>();
 
-// Distributed lease lock: if a job was updated within the last 45s and is running,
+// Distributed lease lock: if a job was updated within the last 45s and is actively sending,
 // concurrent workers back off so they do not open conflicting SMTP sessions.
 const LEASE_LOCK_MS = 45_000;
 
 /** Executes one atomic batch of emails for the oldest active sender job. */
-async function processSingleBatch(): Promise<{ active: boolean; doneBatch: boolean }> {
+async function processSingleBatch(): Promise<{ active: boolean; doneBatch: boolean; waitingCooldown?: boolean }> {
   // 1. Fetch the oldest active job
   const { data: job, error } = await supabaseAdmin
     .from("sender_jobs")
@@ -80,6 +81,19 @@ async function processSingleBatch(): Promise<{ active: boolean; doneBatch: boole
     return { active: true, doneBatch: false };
   }
 
+  const startIdx = currentJob.next_index;
+
+  // Batch cooldown check: after finishing a batch of 50, pause before the next 50
+  const cooldownSeconds = currentJob.batch_cooldown_seconds ?? DEFAULT_BATCH_COOLDOWN_SECONDS;
+  if (startIdx > 0 && cooldownSeconds > 0 && currentJob.updated_at) {
+    const elapsedMs = Date.now() - new Date(currentJob.updated_at).getTime();
+    const cooldownMs = cooldownSeconds * 1000;
+    if (elapsedMs < cooldownMs) {
+      // Cooldown still active: back off and wait for next tick/schedule run
+      return { active: true, doneBatch: false, waitingCooldown: true };
+    }
+  }
+
   // Distributed lease check: if running and updated recently, another worker is actively sending
   if (currentJob.status === "running") {
     const elapsedMs = Date.now() - new Date(currentJob.updated_at).getTime();
@@ -87,8 +101,6 @@ async function processSingleBatch(): Promise<{ active: boolean; doneBatch: boole
       return { active: true, doneBatch: false };
     }
   }
-
-  const startIdx = currentJob.next_index;
 
   // If all recipients have been processed, finish cleanly
   if (startIdx >= currentJob.recipients.length) {
@@ -211,7 +223,6 @@ async function processSingleBatch(): Promise<{ active: boolean; doneBatch: boole
     const newIndex = startIdx + batch.length;
     const isFinished = newIndex >= currentJob.recipients.length;
 
-    // In case of an unexpected crash, record batch as failed rather than losing progress
     const { data: refreshedJob } = await supabaseAdmin
       .from("sender_jobs")
       .select("outcomes, sent_count, failed_count")
@@ -244,8 +255,7 @@ async function processSingleBatch(): Promise<{ active: boolean; doneBatch: boole
 
 /**
  * Runs sender work with an optional time budget (in milliseconds).
- * When running in the background, it loops through batches until either
- * the budget expires or the queue completes.
+ * Loops batches while budget permits, but halts if a batch enters cooldown.
  */
 export async function runSenderJobStep(opts?: { budgetMs?: number }): Promise<{ active: boolean; doneBatch: boolean }> {
   const budgetMs = opts?.budgetMs ?? 0;
@@ -253,7 +263,7 @@ export async function runSenderJobStep(opts?: { budgetMs?: number }): Promise<{ 
 
   let lastResult = await processSingleBatch();
 
-  while (lastResult.active && lastResult.doneBatch && Date.now() < deadline) {
+  while (lastResult.active && lastResult.doneBatch && !lastResult.waitingCooldown && Date.now() < deadline) {
     lastResult = await processSingleBatch();
   }
 

@@ -1,155 +1,356 @@
-import { isBlockedProvider, isValidEmailSyntax, type VerifyResult } from "./emails";
+import { syncWorkerSchedule } from "./worker-schedule.server";
+import { supabaseAdmin } from "@/integrations/supabase/client.server";
+import { scanPageForEmails } from "./extract.server";
+import { isBlockedProvider } from "./emails";
+import { searchBrave, BraveKeyMissingError, BraveQuotaError } from "./brave-search.server";
+import { countryName, expandPlaces, placeLabel } from "./places";
+import { mergeRunEmails, type RunEmail } from "./runs";
+import { verifyEmailList } from "./verify.server";
 
-const DISPOSABLE = new Set([
-  "mailinator.com", "guerrillamail.com", "10minutemail.com", "tempmail.com", "temp-mail.org",
-  "yopmail.com", "trashmail.com", "sharklasers.com", "getnada.com", "throwawaymail.com",
-  "dispostable.com", "maildrop.cc", "fakeinbox.com", "mailnesia.com", "tempr.email",
-  "discard.email", "mohmal.com", "emailondeck.com", "mintemail.com", "moakt.com",
-]);
+const FIRECRAWL = "https://connector-gateway.lovable.dev/firecrawl/v2";
+// The owner's own web-search connection (the fallback), so searches don't draw on workspace credits.
+const SEARCH_KEY_ENV = "FIRECRAWL_API_KEY_1";
+const MAX_RUNNING_PER_VISITOR = 3;
 
-const SHARED = new Set([
-  "info", "admin", "support", "sales", "contact", "hello", "office", "noreply", "no-reply",
-  "postmaster", "webmaster", "billing", "help", "team", "hr", "jobs", "careers", "marketing",
-  "press", "abuse",
-]);
+// Big platforms never list a business's own contact address, so don't spend scans on them.
+const SKIP_HOSTS =
+  /(^|\.)(facebook|instagram|linkedin|twitter|x|youtube|tiktok|pinterest|wikipedia|reddit|yelp|tripadvisor|amazon|google|apple|quora|medium)\.[a-z.]+$/;
 
-type DomainState = "mail" | "site-only" | "no-mail" | "missing" | "error" | "blocked-provider";
-type DnsAnswer = { Status?: number; Answer?: { type: number; data: string }[] };
+class SearchCreditError extends Error {}
 
-async function dns(domain: string, type: "MX" | "A", timeoutMs: number): Promise<DnsAnswer | null> {
-  try {
-    const res = await fetch(
-      `https://cloudflare-dns.com/dns-query?name=${encodeURIComponent(domain)}&type=${type}`,
-      { headers: { accept: "application/dns-json" }, signal: AbortSignal.timeout(timeoutMs) },
-    );
-    if (res.ok) return (await res.json()) as DnsAnswer;
-  } catch {
-    // lookup service unreachable; use built-in resolver below
-  }
-  return builtInDns(domain, type);
-}
+async function searchFirecrawl(keyword: string, country: string, limit: number): Promise<string[]> {
+  const lovableKey = process.env["LOVABLE_API_KEY"];
+  const connectionKey = process.env[SEARCH_KEY_ENV];
+  if (!lovableKey || !connectionKey) throw new Error("Web search is not connected");
 
-/** Backup for environments where the DNS-over-HTTPS endpoint cannot be reached. */
-async function builtInDns(domain: string, type: "MX" | "A"): Promise<DnsAnswer | null> {
-  try {
-    const resolver = await import("node:dns/promises");
-    if (type === "MX") {
-      const records = await resolver.resolveMx(domain);
-      return {
-        Status: 0,
-        Answer: records.map((r) => ({ type: 15, data: `${r.priority} ${r.exchange || ""}.` })),
-      };
-    }
-    const records = await resolver.resolve4(domain);
-    return { Status: 0, Answer: records.map((data) => ({ type: 1, data })) };
-  } catch (error) {
-    const code = (error as { code?: string }).code;
-    if (code === "ENOTFOUND") return { Status: 3 };
-    if (code === "ENODATA") return { Status: 0, Answer: [] };
-    return null;
-  }
-}
-
-async function checkDomain(domain: string, timeoutMs: number): Promise<DomainState> {
-  const mx = await dns(domain, "MX", timeoutMs);
-  if (!mx) return "error";
-  if (mx.Status === 3) return "missing";
-  const records = (mx.Answer ?? []).filter((a) => a.type === 15);
-  if (records.length > 0) {
-    // "0 ." is the RFC standard for "this domain does not accept email".
-    if (records.every((r) => /^\d+\s+\.$/.test(r.data.trim()))) {
-      return "no-mail";
-    }
-
-    // Detect if domain's MX points directly to Outlook, Office 365, or Google Workspace
-    const isHostedBlocked = records.some((r) => {
-      const host = r.data.toLowerCase();
-      return (
-        host.includes("outlook.com") ||
-        host.includes("protection.outlook") ||
-        host.includes("office365") ||
-        host.includes("google.com") ||
-        host.includes("googlemail.com") ||
-        host.includes("aspmx.l.google.com")
-      );
+  const call = (withCountry: boolean) =>
+    fetch(`${FIRECRAWL}/search`, {
+      method: "POST",
+      signal: AbortSignal.timeout(20_000),
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${lovableKey}`,
+        "X-Connection-Api-Key": connectionKey,
+      },
+      body: JSON.stringify({
+        query: `${keyword} ${countryName(country)}`,
+        limit,
+        ...(withCountry ? { country } : {}),
+      }),
     });
 
-    if (isHostedBlocked) {
-      return "blocked-provider";
+  let res = await call(true);
+  // Some countries aren't accepted as a search region; the country name in the query still steers it.
+  if (res.status === 400 || res.status === 422) res = await call(false);
+  if (!res.ok) {
+    const body = await res.text();
+    console.error(`Search failed [${res.status}]: ${body}`);
+    if (res.status === 402 || (res.status === 403 && /credit/i.test(body))) {
+      throw new SearchCreditError("credits");
     }
-
-    return "mail";
+    throw new Error(`Search failed [${res.status}]`);
   }
-
-  const a = await dns(domain, "A", timeoutMs);
-  if (!a) return "error";
-  return (a.Answer ?? []).some((r) => r.type === 1) ? "site-only" : "no-mail";
+  const json = (await res.json()) as { data?: { web?: { url?: string }[] } };
+  return (json.data?.web ?? []).map((item) => item.url ?? "");
 }
 
-export async function verifyEmailList(emails: string[], timeoutMs = 6000): Promise<VerifyResult[]> {
-  const domainOf = (email: string) => email.toLowerCase().split("@")[1] ?? "";
+async function searchSites(keyword: string, country: string, limit: number) {
+  let links: string[] = [];
 
-  // Only run DNS queries for syntactically valid and non-blocked addresses
-  const todo = [
-    ...new Set(
-      emails
-        .filter((e) => isValidEmailSyntax(e) && !isBlockedProvider(e))
-        .map(domainOf)
-        .filter((d) => !DISPOSABLE.has(d)),
-    ),
-  ];
+  try {
+    // 1. Primary search: Brave Search API using your key
+    links = await searchBrave(keyword, country, limit);
+  } catch (error) {
+    if (error instanceof BraveQuotaError || error instanceof BraveKeyMissingError) {
+      console.warn("Brave Search unavailable, falling back to Firecrawl:", error.message);
+      // 2. Fallback: Firecrawl
+      links = await searchFirecrawl(keyword, country, limit);
+    } else {
+      throw error;
+    }
+  }
 
-  const states = new Map<string, DomainState>();
+  const urls: string[] = [];
+  const hosts: string[] = [];
+  for (const link of links) {
+    if (urls.length >= limit) break;
+    try {
+      const url = new URL(link);
+      const host = url.hostname.replace(/^www\./, "");
+      if (!/^https?:$/.test(url.protocol) || SKIP_HOSTS.test(host) || hosts.includes(host)) continue;
+      url.hash = "";
+      urls.push(url.toString());
+      hosts.push(host);
+    } catch {
+      // not a usable link
+    }
+  }
+  return { urls, hosts };
+}
+
+async function runSearch(): Promise<boolean> {
+  const { data } = await supabaseAdmin.rpc("claim_extraction_search");
+  const claim = data?.[0];
+  if (!claim) return false;
+  try {
+    const { urls, hosts } = await searchSites(claim.keyword, claim.country, claim.per_country);
+    await supabaseAdmin.rpc("record_extraction_sites", {
+      p_job: claim.job_id,
+      p_country: claim.country,
+      p_urls: urls,
+      p_hosts: hosts,
+      p_note: null as unknown as string,
+    });
+  } catch (error) {
+    if (error instanceof SearchCreditError) {
+      await supabaseAdmin
+        .from("extraction_jobs")
+        .update({
+          status: "stopped",
+          finished_at: new Date().toISOString(),
+          note: "Stopped early: the web search ran out of credits.",
+        })
+        .eq("id", claim.job_id);
+    } else {
+      console.error(error);
+      await supabaseAdmin
+        .from("extraction_jobs")
+        .update({ note: "Search didn't work for some countries, so they were skipped." })
+        .eq("id", claim.job_id);
+    }
+  }
+  return true;
+}
+
+async function runPages(batch: number, pageTimeoutMs: number): Promise<boolean> {
+  const { data: pages } = await supabaseAdmin.rpc("claim_extraction_pages", { p_limit: batch });
+  if (!pages || pages.length === 0) return false;
+  const { data: jobs } = await supabaseAdmin
+    .from("extraction_jobs")
+    .select("id, auto_verify")
+    .in("id", [...new Set(pages.map((p) => p.job_id))]);
+  const verifyJobs = new Set((jobs ?? []).filter((j) => j.auto_verify).map((j) => j.id));
+
   await Promise.all(
-    Array.from({ length: Math.min(3, todo.length) }, async () => {
-      for (let domain = todo.pop(); domain; domain = todo.pop()) {
-        states.set(domain, await checkDomain(domain, timeoutMs));
+    pages.map(async (page) => {
+      const scan = await scanPageForEmails(page.url, page.depth === 0, pageTimeoutMs);
+      
+      // Check addresses found so we can identify hosted Google Workspace / Office 365 / Outlook MX
+      const checks =
+        scan.emails.length > 0
+          ? await verifyEmailList(scan.emails, pageTimeoutMs).catch(() => [])
+          : [];
+
+      // Filter out any address that belongs to an excluded provider (direct domain or hosted on Google / Office 365 / Outlook)
+      const allowedEmails: string[] = [];
+      const allowedStatuses: string[] = [];
+      const allowedReasons: string[] = [];
+      let extraBlocked = 0;
+
+      for (let i = 0; i < scan.emails.length; i++) {
+        const email = scan.emails[i]!;
+        const check = checks[i];
+        const isBlocked =
+          isBlockedProvider(email) ||
+          check?.reason?.includes("Excluded provider") ||
+          check?.reason?.includes("Google Workspace") ||
+          check?.reason?.includes("Office 365") ||
+          check?.reason?.includes("Outlook");
+
+        if (isBlocked) {
+          extraBlocked++;
+        } else {
+          allowedEmails.push(email);
+          allowedStatuses.push(verifyJobs.has(page.job_id) ? (check?.status ?? "unknown") : "unknown");
+          allowedReasons.push(verifyJobs.has(page.job_id) ? (check?.reason ?? "") : "");
+        }
       }
+
+      await supabaseAdmin.rpc("record_extraction_page", {
+        p_page_id: page.id,
+        p_ok: scan.ok,
+        p_emails: allowedEmails,
+        p_blocked: scan.blocked + extraBlocked,
+        p_links: scan.links,
+        p_statuses: allowedStatuses,
+        p_reasons: allowedReasons,
+      });
     }),
   );
+  return true;
+}
 
-  return emails.map((email): VerifyResult => {
-    if (!isValidEmailSyntax(email)) {
-      return { email, status: "invalid", reason: "Not a valid email format" };
-    }
+/**
+ * Moves every waiting run forward a little. Safe to call from several places at once:
+ * work is claimed in the database, so nothing is scanned twice.
+ */
+export async function runExtractionStep(opts: {
+  budgetMs: number;
+  pageTimeoutMs: number;
+  batch: number;
+}): Promise<{ running: number }> {
+  const deadline = Date.now() + opts.budgetMs;
+  let worked: boolean;
+  do {
+    worked = await runPages(opts.batch, opts.pageTimeoutMs);
+    // With no time budget (the scheduled nudge), do one thing only.
+    if (!worked || Date.now() < deadline) worked = (await runSearch()) || worked;
+  } while (worked && Date.now() < deadline);
 
-    // Remove Outlook, Office 365 / 465, and Gmail directly by domain
-    if (isBlockedProvider(email)) {
-      return {
-        email,
-        status: "invalid",
-        reason: "Excluded provider (Outlook, Office 365/465, Gmail removed)",
-      };
-    }
+  const { data: running } = await supabaseAdmin.rpc("finish_extraction_jobs");
+  await syncWorkerSchedule();
+  return { running: running ?? 0 };
+}
 
-    const domain = domainOf(email);
-    const local = email.toLowerCase().split("@")[0] ?? "";
-    if (DISPOSABLE.has(domain)) {
-      return { email, status: "risky", reason: "Temporary, throwaway address" };
-    }
+export async function createJob(input: {
+  ownerKey: string;
+  keyword: string;
+  places: string[];
+  perCountry: number;
+  autoVerify: boolean;
+}): Promise<{ ok: true; id: string } | { ok: false; error: string }> {
+  const countries = expandPlaces(input.places);
+  if (countries.length === 0) return { ok: false, error: "Pick at least one country or continent." };
 
-    const state = states.get(domain) ?? "error";
-    switch (state) {
-      case "blocked-provider":
-        return {
-          email,
-          status: "invalid",
-          reason: "Excluded provider (Mail server is hosted on Outlook / Office 365 / Google)",
-        };
-      case "missing":
-        return { email, status: "invalid", reason: "Domain doesn't exist" };
-      case "no-mail":
-        return { email, status: "invalid", reason: "Domain can't receive email" };
-      case "site-only":
-        return { email, status: "risky", reason: "No mail server listed for this domain" };
-      case "error":
-        return { email, status: "unknown", reason: "Couldn't check right now" };
-      case "mail":
-        return {
-          email,
-          status: "valid",
-          reason: SHARED.has(local) ? "Domain accepts email · shared inbox" : "Domain accepts email",
-        };
+  const { count } = await supabaseAdmin
+    .from("extraction_jobs")
+    .select("id", { count: "exact", head: true })
+    .eq("owner_key", input.ownerKey)
+    .eq("status", "running");
+  if ((count ?? 0) >= MAX_RUNNING_PER_VISITOR) {
+    return { ok: false, error: "You already have 3 runs going. Wait for one to finish or stop it." };
+  }
+
+  const { data, error } = await supabaseAdmin
+    .from("extraction_jobs")
+    .insert({
+      owner_key: input.ownerKey,
+      keyword: input.keyword,
+      place_label: placeLabel(input.places),
+      countries,
+      sites_per_country: input.perCountry,
+      auto_verify: input.autoVerify,
+    })
+    .select("id")
+    .single();
+  if (error || !data) {
+    console.error(error);
+    return { ok: false, error: "Couldn't start the run. Please try again." };
+  }
+  // Wake the background worker; it switches itself off again once nothing is waiting.
+  await supabaseAdmin.rpc("set_extraction_worker", { p_active: true });
+  return { ok: true, id: data.id };
+}
+
+export async function listJobs(ownerKey: string) {
+  const { data, error } = await supabaseAdmin.rpc("extraction_job_summaries", { p_owner: ownerKey });
+  if (error) throw new Error("Couldn't load runs");
+  return (data ?? []).map((j) => ({
+    id: j.id,
+    keyword: j.keyword,
+    placeLabel: j.place_label,
+    status: j.status,
+    createdAt: j.created_at,
+    countriesTotal: j.countries_total,
+    countriesDone: j.countries_done,
+    sitesFound: Number(j.sites_found),
+    pagesLeft: Number(j.pages_left),
+    emailsFound: Number(j.emails_found),
+    skipped: j.skipped,
+    note: j.note,
+    autoVerify: j.auto_verify,
+    validCount: Number(j.valid_count),
+    riskyCount: Number(j.risky_count),
+    invalidCount: Number(j.invalid_count),
+  }));
+}
+
+export async function listJobEmails(ownerKey: string, jobId: string) {
+  const { data: job } = await supabaseAdmin
+    .from("extraction_jobs")
+    .select("id")
+    .eq("id", jobId)
+    .eq("owner_key", ownerKey)
+    .maybeSingle();
+  if (!job) return [];
+
+  const rows: RunEmail[] = [];
+  for (let from = 0; from < 10_000; from += 1000) {
+    const { data } = await supabaseAdmin
+      .from("extraction_emails")
+      .select("email, source_url, country, status, reason")
+      .eq("job_id", jobId)
+      .order("id")
+      .range(from, from + 999);
+    for (const r of data ?? []) {
+      rows.push({
+        email: r.email,
+        status: r.status,
+        reason: r.reason,
+        country: countryName(r.country),
+        source: r.source_url,
+      });
     }
-  });
+    if (!data || data.length < 1000) break;
+  }
+  return rows;
+}
+
+/** Every email this visitor's searches have found, oldest first. */
+export async function listOwnerEmails(ownerKey: string) {
+  const { data: jobs } = await supabaseAdmin
+    .from("extraction_jobs")
+    .select("id")
+    .eq("owner_key", ownerKey);
+  const ids = (jobs ?? []).map((j) => j.id);
+  if (ids.length === 0) return [];
+
+  const rows: RunEmail[] = [];
+  for (let from = 0; from < 20_000; from += 1000) {
+    const { data } = await supabaseAdmin
+      .from("extraction_emails")
+      .select("email, source_url, country, status, reason")
+      .in("job_id", ids)
+      .order("id")
+      .range(from, from + 999);
+    for (const r of data ?? []) {
+      rows.push({
+        email: r.email,
+        status: r.status,
+        reason: r.reason,
+        country: countryName(r.country),
+        source: r.source_url,
+      });
+    }
+    if (!data || data.length < 1000) break;
+  }
+  return mergeRunEmails(rows);
+}
+
+export async function stopJob(ownerKey: string, jobId: string) {
+  await supabaseAdmin
+    .from("extraction_jobs")
+    .update({ status: "stopped", finished_at: new Date().toISOString() })
+    .eq("id", jobId)
+    .eq("owner_key", ownerKey)
+    .eq("status", "running");
+}
+
+export async function deleteJob(ownerKey: string, jobId: string) {
+  // Soft dismiss: hides the search row from the page while keeping all extracted emails intact in the database
+  await supabaseAdmin
+    .from("extraction_jobs")
+    .update({ dismissed: true })
+    .eq("id", jobId)
+    .eq("owner_key", ownerKey);
+}
+
+export async function advanceForVisitor(ownerKey: string) {
+  const { count } = await supabaseAdmin
+    .from("extraction_jobs")
+    .select("id", { count: "exact", head: true })
+    .eq("owner_key", ownerKey)
+    .eq("status", "running");
+  if (!count) return { running: 0 };
+  return runExtractionStep({ budgetMs: 12_000, pageTimeoutMs: 7000, batch: 5 });
 }

@@ -1,6 +1,7 @@
 import { syncWorkerSchedule } from "./worker-schedule.server";
 import { supabaseAdmin } from "@/integrations/supabase/client.server";
 import { scanPageForEmails } from "./extract.server";
+import { isBlockedProvider } from "./emails";
 import { searchBrave, BraveKeyMissingError, BraveQuotaError } from "./brave-search.server";
 import { countryName, expandPlaces, placeLabel } from "./places";
 import { mergeRunEmails, type RunEmail } from "./runs";
@@ -196,7 +197,7 @@ export async function runExtractionStep(opts: {
     if (!worked || Date.now() < deadline) worked = (await runSearch()) || worked;
   } while (worked && Date.now() < deadline);
 
-       const { data: running } = await supabaseAdmin.rpc("finish_extraction_jobs");
+  const { data: running } = await supabaseAdmin.rpc("finish_extraction_jobs");
   await syncWorkerSchedule();
   return { running: running ?? 0 };
 }

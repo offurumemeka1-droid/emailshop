@@ -40,12 +40,14 @@ const activeJobsInFlight = new Set<string>();
 const LEASE_LOCK_MS = 45_000;
 
 /** Executes one atomic batch of emails for the oldest active sender job. */
-async function processSingleBatch(): Promise<{ active: boolean; doneBatch: boolean; waitingCooldown?: boolean }> {
-  // 1. Fetch the oldest active job
-  const { data: job, error } = await supabaseAdmin
+async function processSingleBatch(jobId?: string): Promise<{ active: boolean; doneBatch: boolean; waitingCooldown?: boolean }> {
+  // Process only the requested job when an ID is supplied; otherwise process the oldest active job.
+  let jobQuery = supabaseAdmin
     .from("sender_jobs")
     .select("*")
-    .in("status", ["queued", "running"])
+    .in("status", ["queued", "running"]);
+  if (jobId) jobQuery = jobQuery.eq("id", jobId);
+  const { data: job, error } = await jobQuery
     .order("created_at", { ascending: true })
     .limit(1)
     .maybeSingle();
@@ -257,14 +259,14 @@ async function processSingleBatch(): Promise<{ active: boolean; doneBatch: boole
  * Runs sender work with an optional time budget (in milliseconds).
  * Loops batches while budget permits, but halts if a batch enters cooldown.
  */
-export async function runSenderJobStep(opts?: { budgetMs?: number }): Promise<{ active: boolean; doneBatch: boolean }> {
+export async function runSenderJobStep(opts?: { budgetMs?: number; jobId?: string }): Promise<{ active: boolean; doneBatch: boolean }> {
   const budgetMs = opts?.budgetMs ?? 0;
   const deadline = Date.now() + budgetMs;
 
-  let lastResult = await processSingleBatch();
+  let lastResult = await processSingleBatch(opts?.jobId);
 
   while (lastResult.active && lastResult.doneBatch && !lastResult.waitingCooldown && Date.now() < deadline) {
-    lastResult = await processSingleBatch();
+    lastResult = await processSingleBatch(opts?.jobId);
   }
 
   return lastResult;

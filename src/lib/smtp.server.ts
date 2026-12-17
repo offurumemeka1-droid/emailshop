@@ -275,7 +275,7 @@ export async function sendLetters(
       results.push(res);
       if (onProgress) await onProgress(res, i);
       if (!(err instanceof SmtpError)) {
-        // The connection itself broke: the rest of this group cannot go out
+        // Connection dropped: report failure for remaining recipients in this attempt
         for (const [offset, rest] of recipients.slice(i + 1).entries()) {
           const restRes: SendResult = { email: rest, ok: false, error: friendlyError(err) };
           results.push(restRes);
@@ -289,7 +289,7 @@ export async function sendLetters(
   try {
     await conn.command("QUIT", [221]);
   } catch {
-    // Connection already ended
+    // Connection already closed
   } finally {
     conn.close();
   }

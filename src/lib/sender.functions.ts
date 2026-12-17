@@ -2,7 +2,7 @@
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
 
-import { supabaseAdmin } from "@/integrations/supabase/client.server";
+import { senderSupabaseAdmin as supabaseAdmin } from "./sender-db.server";
 
 import {
   DEFAULT_BATCH_COOLDOWN_SECONDS,

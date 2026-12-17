@@ -5,14 +5,14 @@ export const SENDER_LIMIT = 100_000;
 /** Recipients sent over one SMTP connection per server call (50 emails per batch). */
 export const SEND_BATCH = 50;
 
-/** Default cooldown between 50-email batches: 2 minutes (120s) to safely pace 500 emails/hour. */
-export const DEFAULT_BATCH_COOLDOWN_SECONDS = 120;
+/** Default cooldown between 50-email batches: 1 minute (60s). Check provider hourly limits before using this interval. */
+export const DEFAULT_BATCH_COOLDOWN_SECONDS = 60;
 
 export const BATCH_COOLDOWN_CHOICES = [
-  { value: 120, label: "2 minutes (recommended for 500/hr limit)" },
+  { value: 120, label: "2 minutes" },
   { value: 180, label: "3 minutes" },
   { value: 300, label: "5 minutes" },
-  { value: 60, label: "1 minute" },
+  { value: 60, label: "1 minute (default)" },
   { value: 0, label: "No pause between batches" },
 ] as const;
 

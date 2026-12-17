@@ -113,7 +113,7 @@ function SendPage() {
 
     async function tick() {
       try {
-        await nudge();
+        await nudge({ data: { jobId: activeJob.id } });
         if (!cancelled && ownerKey) {
           queryClient.invalidateQueries({ queryKey: ["sender-job", ownerKey] });
         }
@@ -130,7 +130,7 @@ function SendPage() {
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [isBackgroundBusy, ownerKey, nudge, queryClient]);
+  }, [isBackgroundBusy, activeJob?.id, ownerKey, nudge, queryClient]);
 
   // Persist settings and draft to local storage
   useEffect(() => {
@@ -167,7 +167,7 @@ function SendPage() {
       });
     },
     onSuccess: () => {
-      toast.success("Sending started in background. You can safely close this page.");
+      toast.success("Sending started. Keep this page open while sending continues.");
       if (ownerKey) queryClient.invalidateQueries({ queryKey: ["sender-job", ownerKey] });
     },
     onError: (err) => {
@@ -701,7 +701,7 @@ function SendPage() {
             disabled={isBusy || recipients.length === 0}
             onClick={() => startMutation.mutate()}
           >
-            {isBackgroundBusy ? "Sending in background..." : `Send to ${recipients.length.toLocaleString()} recipients`}
+            {isBackgroundBusy ? "Sending..." : `Send to ${recipients.length.toLocaleString()} recipients`}
           </Button>
         </div>
       </section>

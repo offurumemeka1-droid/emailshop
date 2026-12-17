@@ -54,7 +54,7 @@ const MAX_IMPORT_BYTES = 10 * 1024 * 1024; // 10 MB
 const SHOWN_ROWS = 1000;
 
 
-type MailHostCategory = "cpanel" | "likely-cpanel" | "microsoft365" | "other" | "unknown";
+type MailHostCategory = "cpanel" | "likely-cpanel" | "microsoft365" | "likely-microsoft365" | "other" | "unknown";
 type ContactFilter = "all" | "cpanel" | "microsoft365" | "other" | "unknown";
 
 type MailHostResult = { category: MailHostCategory; mx: string[]; signals: string[] };
@@ -77,6 +77,13 @@ function classifyMailHost(mx: string[], signals: string[], matchingServiceIps: b
     isHostOrSubdomain(host, "mail.protection.outlook.com") ||
     isHostOrSubdomain(host, "mail.eo.outlook.com")
   )) return "microsoft365";
+
+  // Microsoft 365 may retain a custom-domain MX during staged migrations.
+  // Autodiscover is a strong supporting signal; SPF alone is not proof.
+  if (
+    signals.includes("Microsoft 365 autodiscover CNAME") ||
+    signals.includes("Microsoft 365 autodiscover SRV")
+  ) return "likely-microsoft365";
 
   // An SRV record pointing to cPanel's official discovery endpoint is a
   // strong cPanel signal, including domains whose MX hostname is generic.
@@ -103,7 +110,7 @@ function classifyMailHost(mx: string[], signals: string[], matchingServiceIps: b
   return mx.length > 0 ? "other" : "unknown";
 }
 
-async function queryDns(domain: string, type: "MX" | "SRV" | "A" | "AAAA"): Promise<string[]> {
+async function queryDns(domain: string, type: "MX" | "SRV" | "A" | "AAAA" | "CNAME" | "TXT"): Promise<string[]> {
   const url = new URL("https://cloudflare-dns.com/dns-query");
   url.searchParams.set("name", domain);
   url.searchParams.set("type", type);
@@ -123,10 +130,12 @@ async function queryDns(domain: string, type: "MX" | "SRV" | "A" | "AAAA"): Prom
 }
 
 async function lookupMailHost(domain: string): Promise<MailHostResult> {
-  const [mxRaw, srvRaw, mailA, mailAAAA, autoConfigA, autoConfigAAAA, autoDiscoverA, autoDiscoverAAAA] =
+  const [mxRaw, srvRaw, autoDiscoverCname, rootTxt, mailA, mailAAAA, autoConfigA, autoConfigAAAA, autoDiscoverA, autoDiscoverAAAA] =
     await Promise.all([
       queryDns(domain, "MX"),
       queryDns(`_autodiscover._tcp.${domain}`, "SRV").catch(() => []),
+      queryDns(`autodiscover.${domain}`, "CNAME").catch(() => []),
+      queryDns(domain, "TXT").catch(() => []),
       queryDns(`mail.${domain}`, "A").catch(() => []),
       queryDns(`mail.${domain}`, "AAAA").catch(() => []),
       queryDns(`autoconfig.${domain}`, "A").catch(() => []),
@@ -140,6 +149,15 @@ async function lookupMailHost(domain: string): Promise<MailHostResult> {
     .map((record) => normalizeMxHost(record));
   const srvTargets = srvRaw.map((record) => record.split(/\s+/).at(-1) ?? "");
   const signals: string[] = [];
+  if (autoDiscoverCname.some((target) => target === "autodiscover.outlook.com" || target.endsWith(".autodiscover.outlook.com"))) {
+    signals.push("Microsoft 365 autodiscover CNAME");
+  }
+  if (srvTargets.some((target) => target === "autodiscover.outlook.com")) {
+    signals.push("Microsoft 365 autodiscover SRV");
+  }
+  if (rootTxt.some((record) => record.includes("include:spf.protection.outlook.com"))) {
+    signals.push("Microsoft 365 SPF");
+  }
   if (srvTargets.some((target) => target === "cpanelemaildiscovery.cpanel.net")) {
     signals.push("cPanel autodiscover SRV");
   }
@@ -294,7 +312,7 @@ function Verify() {
     if (contactFilter === "all") return true;
     const category = hostCategoryFor(email);
     if (contactFilter === "cpanel") return category === "cpanel" || category === "likely-cpanel";
-    if (contactFilter === "microsoft365") return category === "microsoft365";
+    if (contactFilter === "microsoft365") return category === "microsoft365" || category === "likely-microsoft365";
     if (contactFilter === "unknown") return category === "unknown";
     return category === "other";
   }), [list, contactFilter, mailHostResults]);
@@ -557,7 +575,7 @@ function Verify() {
               <select id="verifier-show-contacts" value={contactFilter} onChange={(e) => setContactFilter(e.target.value as ContactFilter)} className="h-11 w-full rounded-lg border border-input bg-background px-3 text-sm">
                 <option value="all">All email addresses</option>
                 <option value="cpanel">cPanel Webmail (confirmed + likely)</option>
-                <option value="microsoft365">Microsoft 365 addresses</option>
+                <option value="microsoft365">Microsoft 365 (confirmed + likely)</option>
                 <option value="other">Other confirmed mail hosts</option>
                 <option value="unknown">Unconfirmed / DNS unavailable</option>
               </select>
@@ -569,7 +587,7 @@ function Verify() {
             <Button type="button" variant="outline" disabled={filteredContacts.length === 0} onClick={() => { const csv = toCsv([["Email"], ...filteredContacts.map((email) => [email])]); downloadText(`verifier-contacts-${contactFilter}.csv`, csv); }}>Export filtered CSV</Button>
           </div>
           {hostLookupMessage && <p className="mt-2 text-xs text-muted-foreground" role="status">{hostLookupMessage}</p>}
-          <p className="mt-2 text-xs text-muted-foreground">cPanel detection checks MX provider fingerprints and the official cPanel autodiscover SRV record. It also marks domains as likely cPanel when mail, autoconfig and autodiscover hostnames share an IP; this is a clue, not proof. Microsoft 365 is identified from Exchange Online MX hostnames. Unconfirmed DNS results are kept separate from other confirmed mail hosts. Run Classify domains to refresh results. This does not change verification status.</p>
+          <p className="mt-2 text-xs text-muted-foreground">cPanel detection checks MX provider fingerprints and the official cPanel autodiscover SRV record. It also marks domains as likely cPanel when mail, autoconfig and autodiscover hostnames share an IP; this is a clue, not proof. Microsoft 365 detection checks Exchange Online MX records and official autodiscover CNAME/SRV records as supporting signals for likely Microsoft 365. Unconfirmed DNS results are kept separate from other confirmed mail hosts. Run Classify domains to refresh results. This does not change verification status.</p>
           {filteredContacts.length > 0 && <div className="mt-4 max-h-56 overflow-auto rounded-lg border border-border bg-background p-3"><ul className="space-y-1 font-mono text-xs">{filteredContacts.slice(0, 100).map((email) => <li key={email}>{email}</li>)}</ul>{filteredContacts.length > 100 && <p className="mt-2 text-xs text-muted-foreground">Preview limited to 100 addresses. Export includes all {filteredContacts.length.toLocaleString("en-US")}.</p>}</div>}
         </div>
 

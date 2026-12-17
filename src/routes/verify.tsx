@@ -277,7 +277,9 @@ function Verify() {
       try {
         await nudgeJob({ data: { ownerKey } });
         queryClient.invalidateQueries({ queryKey: ["verifier-job", ownerKey] });
-      } catch {}
+      } catch (error) {
+        console.warn("Verifier processor nudge failed:", error);
+      }
       if (!cancelled) {
         timer = setTimeout(tick, 1500);
       }

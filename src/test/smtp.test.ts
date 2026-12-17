@@ -69,7 +69,7 @@ describe("SMTP connection", () => {
       expect(result).toEqual({ results: [{ email: "person@acme.io", ok: true }] });
       expect(server.commands.some((c) => c.startsWith(`AUTH ${method}`))).toBe(true);
       expect(server.messages[0]).toContain("Subject: For acme.io");
-      expect(server.messages[0]).toContain(Buffer.from("Dear person@acme.io").toString("base64"));
+      expect(server.messages[0]).toContain("Dear person@acme.io");
     });
   }
 

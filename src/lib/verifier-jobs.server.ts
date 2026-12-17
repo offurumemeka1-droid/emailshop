@@ -1,24 +1,8 @@
-import { supabaseAdmin } from "@/integrations/supabase/client.server";
+import { verifierSupabaseAdmin as supabaseAdmin, type VerifierJobRow } from "./verifier-db.server";
 import { verifyEmailList } from "./verify.server";
-import type { VerifyResult } from "./emails";
 import { syncWorkerSchedule } from "./worker-schedule.server";
 
-export type VerifierJobRow = {
-  id: string;
-  owner_key: string;
-  status: "queued" | "running" | "stopped" | "finished" | "failed";
-  emails: string[];
-  total_emails: number;
-  next_index: number;
-  valid_count: number;
-  risky_count: number;
-  invalid_count: number;
-  unknown_count: number;
-  results: VerifyResult[];
-  error_message: string | null;
-  created_at: string;
-  updated_at: string;
-};
+
 
 const VERIFY_BATCH = 25;
 const activeJobsInFlight = new Set<string>();
@@ -26,7 +10,7 @@ const activeJobsInFlight = new Set<string>();
 /** Executes one atomic batch of email verifications for the oldest active job. */
 async function processSingleVerifierBatch(): Promise<{ active: boolean; doneBatch: boolean }> {
   // 1. Find the oldest queued or running verifier job
-  const { data: job, error } = await (supabaseAdmin as any)
+  const { data: job, error } = await supabaseAdmin
     .from("verifier_jobs")
     .select("*")
     .in("status", ["queued", "running"])
@@ -56,7 +40,7 @@ async function processSingleVerifierBatch(): Promise<{ active: boolean; doneBatc
 
   // If completed, finalize the job
   if (batch.length === 0 || startIdx >= currentJob.emails.length) {
-    await (supabaseAdmin as any)
+    await supabaseAdmin
       .from("verifier_jobs")
       .update({
         status: "finished",
@@ -71,7 +55,7 @@ async function processSingleVerifierBatch(): Promise<{ active: boolean; doneBatc
 
   // ATOMIC RESERVATION:
   // Advance next_index with a conditional lock so concurrent workers don't duplicate checks
-  const { data: claimed, error: claimError } = await (supabaseAdmin as any)
+  const { data: claimed, error: claimError } = await supabaseAdmin
     .from("verifier_jobs")
     .update({
       status: "running",
@@ -107,7 +91,7 @@ async function processSingleVerifierBatch(): Promise<{ active: boolean; doneBatc
     }
 
     // 3. Re-read and append results
-    const { data: freshJob } = await (supabaseAdmin as any)
+    const { data: freshJob } = await supabaseAdmin
       .from("verifier_jobs")
       .select("results, valid_count, risky_count, invalid_count, unknown_count, status")
       .eq("id", currentJob.id)
@@ -121,7 +105,7 @@ async function processSingleVerifierBatch(): Promise<{ active: boolean; doneBatc
     const mergedResults = [...(freshJob.results ?? []), ...batchResults];
     const isCompleted = newIndex >= currentJob.emails.length;
 
-    await (supabaseAdmin as any)
+    await supabaseAdmin
       .from("verifier_jobs")
       .update({
         status: isCompleted ? "finished" : "running",

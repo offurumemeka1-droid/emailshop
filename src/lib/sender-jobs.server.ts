@@ -39,7 +39,7 @@ const activeJobsInFlight = new Set<string>();
 // concurrent workers back off.
 const LEASE_LOCK_MS = 30_000;
 
-// Up to 10 emails per HTTP execution step to fit safely within cloud worker timeouts
+// Maximum 10 emails per step to stay well within cloud worker execution limits
 const MICRO_CHUNK_SIZE = 10;
 
 /** Executes one atomic micro-step of emails for the oldest active sender job. */
@@ -90,7 +90,7 @@ async function processSingleBatch(stepBudgetMs = 18_000): Promise<{
 
   const startIdx = currentJob.next_index;
 
-  // Batch cooldown check: after finishing every 50 emails (index is multiple of 50), pause before next 50
+  // Batch cooldown check: after every 50 emails, pause for the cooldown duration
   const cooldownSeconds = currentJob.batch_cooldown_seconds ?? DEFAULT_BATCH_COOLDOWN_SECONDS;
   const isAtBatchBoundary = startIdx > 0 && startIdx % SEND_BATCH === 0;
 
@@ -98,12 +98,11 @@ async function processSingleBatch(stepBudgetMs = 18_000): Promise<{
     const elapsedMs = Date.now() - new Date(currentJob.updated_at).getTime();
     const cooldownMs = cooldownSeconds * 1000;
     if (elapsedMs < cooldownMs) {
-      // Cooldown still active: back off and wait for next schedule run
       return { active: true, doneBatch: false, waitingCooldown: true };
     }
   }
 
-  // Distributed lease check: if marked running and touched recently, another worker is sending
+  // Distributed lease check: if marked running and touched recently, another worker is active
   if (currentJob.status === "running") {
     const elapsedMs = Date.now() - new Date(currentJob.updated_at).getTime();
     if (elapsedMs < LEASE_LOCK_MS) {
@@ -194,7 +193,7 @@ async function processSingleBatch(stepBudgetMs = 18_000): Promise<{
 
     const deadline = Date.now() + stepBudgetMs;
 
-    // Send chunk with per-email streaming commit to Supabase
+    // Send micro-chunk with per-email streaming commit to Supabase
     const batchResult = await sendLetters(
       smtp,
       letter,
@@ -222,7 +221,6 @@ async function processSingleBatch(stepBudgetMs = 18_000): Promise<{
           .eq("id", currentJob.id);
       },
       {
-        // Stop sending before the worker time budget expires
         shouldStop: () => Date.now() >= deadline - 2500,
       },
     );
@@ -244,7 +242,6 @@ async function processSingleBatch(stepBudgetMs = 18_000): Promise<{
       return { active: false, doneBatch: true };
     }
 
-    // Check if we hit the 50-email boundary to enter cooldown
     const reachedCooldown = runningNextIndex > 0 && runningNextIndex % SEND_BATCH === 0;
 
     return {
@@ -262,7 +259,7 @@ async function processSingleBatch(stepBudgetMs = 18_000): Promise<{
 
 /**
  * Runs sender work with an optional time budget (in milliseconds).
- * Loops micro-chunks while budget permits, pausing immediately if cooldown is reached.
+ * Loops micro-chunks while budget permits, stopping immediately when cooldown is reached.
  */
 export async function runSenderJobStep(opts?: { budgetMs?: number }): Promise<{ active: boolean; doneBatch: boolean }> {
   const budgetMs = opts?.budgetMs ?? 18_000;

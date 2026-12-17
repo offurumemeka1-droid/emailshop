@@ -68,7 +68,7 @@ function normalizeMxHost(value: string): string {
 }
 
 function isHostOrSubdomain(host: string, domain: string): boolean {
-  return host === domain || host.endsWith(`.\${domain}`);
+  return host === domain || host.endsWith("." + domain);
 }
 
 function classifyMailHost(mx: string[]): MailHostCategory {

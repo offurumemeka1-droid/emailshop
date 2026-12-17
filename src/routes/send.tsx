@@ -107,8 +107,8 @@ function SendPage() {
 
   // Background processor nudger (runs sequentially)
   useEffect(() => {
-    if (!isBackgroundBusy || !ownerKey || !activeJob?.id) return;
-    const jobId = activeJob.id;
+    const jobId = activeJob?.id;
+    if (!isBackgroundBusy || !ownerKey || !jobId) return;
     let cancelled = false;
     let timer: ReturnType<typeof setTimeout>;
 

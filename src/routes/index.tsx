@@ -5,6 +5,7 @@ import { useServerFn } from "@tanstack/react-start";
 import { toast } from "sonner";
 import { PlacePicker } from "@/components/place-picker";
 import { EmailBox } from "@/components/email-box";
+import { ContactListFilter } from "@/components/contact-list-filter";
 import { Button } from "@/components/ui/button";
 import { useOwnerKey } from "@/hooks/use-owner-key";
 import { advanceExtractions, getExtractions, startExtraction } from "@/lib/jobs.functions";
@@ -196,6 +197,8 @@ function Index() {
           </Button>
         </div>
       </form>
+
+      <ContactListFilter />
 
       <section className="mt-12" aria-labelledby="runs-heading">
         <h2 id="runs-heading" className="font-display text-2xl font-bold">

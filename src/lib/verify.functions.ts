@@ -1,6 +1,6 @@
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
-import { supabaseAdmin } from "@/integrations/supabase/client.server";
+import { verifierSupabaseAdmin as supabaseAdmin } from "./verifier-db.server";
 import { runVerifierJobStep, type VerifierJobRow } from "./verifier-jobs.server";
 import { verifyEmailList } from "./verify.server";
 import { ensureWorkerActive, syncWorkerSchedule } from "./worker-schedule.server";
@@ -22,14 +22,14 @@ export const startVerifierJob = createServerFn({ method: "POST" })
   .inputValidator((d) => startJobInput.parse(d))
   .handler(async ({ data }) => {
     // 1. Cancel any active verifier jobs for this visitor
-    await (supabaseAdmin as any)
+    await supabaseAdmin
       .from("verifier_jobs")
       .update({ status: "stopped", updated_at: new Date().toISOString() })
       .eq("owner_key", data.ownerKey)
       .in("status", ["queued", "running"]);
 
     // 2. Insert the new job
-    const { data: job, error } = await (supabaseAdmin as any)
+    const { data: job, error } = await supabaseAdmin
       .from("verifier_jobs")
       .insert({
         owner_key: data.ownerKey,
@@ -65,7 +65,7 @@ const ownerInput = z.object({ ownerKey: z.string().min(1) });
 export const getActiveVerifierJob = createServerFn({ method: "POST" })
   .inputValidator((d) => ownerInput.parse(d))
   .handler(async ({ data }) => {
-    const { data: job } = await (supabaseAdmin as any)
+    const { data: job } = await supabaseAdmin
       .from("verifier_jobs")
       .select(
         "id, status, total_emails, next_index, valid_count, risky_count, invalid_count, unknown_count, results, error_message, created_at, updated_at",
@@ -94,7 +94,7 @@ const jobIdInput = z.object({
 export const stopVerifierJob = createServerFn({ method: "POST" })
   .inputValidator((d) => jobIdInput.parse(d))
   .handler(async ({ data }) => {
-    await (supabaseAdmin as any)
+    await supabaseAdmin
       .from("verifier_jobs")
       .update({ status: "stopped", updated_at: new Date().toISOString() })
       .eq("id", data.jobId)
@@ -108,7 +108,7 @@ export const stopVerifierJob = createServerFn({ method: "POST" })
 export const clearVerifierJob = createServerFn({ method: "POST" })
   .inputValidator((d) => jobIdInput.parse(d))
   .handler(async ({ data }) => {
-    await (supabaseAdmin as any)
+    await supabaseAdmin
       .from("verifier_jobs")
       .delete()
       .eq("id", data.jobId)

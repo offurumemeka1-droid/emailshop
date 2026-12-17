@@ -231,16 +231,6 @@ function Verify() {
     }
   };
 
-  const hostCounts = useMemo(() => {
-    const counts = { cpanel: 0, microsoft365: 0, other: 0, unknown: 0, unchecked: 0 };
-    for (const domain of uniqueDomains) {
-      const result = mailHostResults[domain];
-      if (!result) counts.unchecked += 1;
-      else counts[result.category] += 1;
-    }
-    return counts;
-  }, [mailHostResults, uniqueDomains]);
-
   const hostCategoryFor = (email: string) => mailHostResults[getEmailDomain(email)]?.category;
 
   const filteredContacts = useMemo(() => list.filter((email) => {

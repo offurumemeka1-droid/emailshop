@@ -17,7 +17,7 @@ type SenderJobRow = {
   smtp_host: string;
   smtp_port: number;
   smtp_security: "ssl" | "starttls" | "none";
-  auth_method: string;
+  auth_method: "plain" | "login";
   smtp_username: string;
   smtp_password: string | null;
   from_name: string;

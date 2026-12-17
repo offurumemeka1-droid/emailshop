@@ -38,6 +38,10 @@ const activeJobsInFlight = new Set<string>();
 // concurrent workers back off so they do not open conflicting SMTP sessions.
 const LEASE_LOCK_MS = 45_000;
 
+// Keep each HTTP invocation short; the browser requests the next chunk.
+// The existing SEND_BATCH value remains the provider/rate-limit boundary.
+const PROCESS_CHUNK_SIZE = 5;
+
 /** Executes one atomic batch of emails for the oldest active sender job. */
 async function processSingleBatch(jobId?: string): Promise<{ active: boolean; doneBatch: boolean; waitingCooldown?: boolean }> {
   // Process only the requested job when an ID is supplied; otherwise process the oldest active job.
@@ -89,7 +93,7 @@ async function processSingleBatch(jobId?: string): Promise<{ active: boolean; do
 
   // Batch cooldown check: after finishing a batch of 50, pause before the next 50
   const cooldownSeconds = currentJob.batch_cooldown_seconds ?? DEFAULT_BATCH_COOLDOWN_SECONDS;
-  if (startIdx > 0 && cooldownSeconds > 0 && currentJob.updated_at) {
+  if (startIdx > 0 && startIdx % SEND_BATCH === 0 && cooldownSeconds > 0 && currentJob.updated_at) {
     const elapsedMs = Date.now() - new Date(currentJob.updated_at).getTime();
     const cooldownMs = cooldownSeconds * 1000;
     if (elapsedMs < cooldownMs) {
@@ -121,7 +125,7 @@ async function processSingleBatch(jobId?: string): Promise<{ active: boolean; do
     return { active: false, doneBatch: true };
   }
 
-  const batch = currentJob.recipients.slice(startIdx, startIdx + SEND_BATCH);
+  const batch = currentJob.recipients.slice(startIdx, startIdx + PROCESS_CHUNK_SIZE);
   if (batch.length === 0) {
     await supabaseAdmin
       .from("sender_jobs")
@@ -211,7 +215,7 @@ async function processSingleBatch(jobId?: string): Promise<{ active: boolean; do
         sent_count: updatedSent,
         failed_count: updatedFailed,
         outcomes: updatedOutcomes,
-        status: isFinished ? (batchResult.error ? "failed" : "finished") : "running",
+        status: isFinished ? (batchResult.error ? "failed" : "finished") : "queued",
         error_message: batchResult.error ?? null,
         smtp_password: isFinished ? null : currentJob.smtp_password,
         updated_at: new Date().toISOString(),
@@ -245,7 +249,7 @@ async function processSingleBatch(jobId?: string): Promise<{ active: boolean; do
         next_index: newIndex,
         failed_count: (refreshedJob?.failed_count ?? 0) + batch.length,
         outcomes: [...existingOutcomes, ...fallbackOutcomes],
-        status: isFinished ? "finished" : "running",
+        status: isFinished ? "finished" : "queued",
         error_message: failError,
         updated_at: new Date().toISOString(),
       })

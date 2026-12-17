@@ -13,7 +13,6 @@ import {
 
 import { sendLetters } from "./smtp.server";
 import { runSenderJobStep } from "./sender-jobs.server";
-import { syncWorkerSchedule } from "./worker-schedule.server";
 
 const batchInput = z.object({
   smtp: smtpSchema,
@@ -211,7 +210,6 @@ export const nudgeSenderProcessor = createServerFn({
   )
   .handler(async ({ data }) => {
     return runSenderJobStep({
-      budgetMs: 15_000,
       jobId: data.jobId,
     });
   });
@@ -244,7 +242,6 @@ export const stopSenderJob = createServerFn({
       throw new Error(`Could not stop sender job: ${error.message}`);
     }
 
-    await syncWorkerSchedule();
 
     return { ok: true };
   });

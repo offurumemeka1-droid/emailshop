@@ -1,7 +1,9 @@
 import { useMemo, useState } from "react";
 import { emailsFromCsv } from "@/lib/emails";
 
-type ProviderFilter = "all" | "webmail" | "microsoft365" | "business";
+type ProviderFilter = "all" | "webmail" | "microsoft365" | "business" | "unknown";
+type DnsProvider = "microsoft365" | "webmail" | "business" | "unknown";
+type DnsResult = { provider: DnsProvider; mx: string[]; checkedAt: number };
 
 const WEBMAIL_DOMAINS = new Set([
   "gmail.com", "googlemail.com", "yahoo.com", "yahoo.co.uk", "yahoo.ca",
@@ -11,8 +13,20 @@ const WEBMAIL_DOMAINS = new Set([
   "fastmail.com", "hey.com",
 ]);
 
-function providerOf(email: string): Exclude<ProviderFilter, "all"> {
-  const domain = email.split("@")[1]?.toLowerCase() ?? "";
+const MICROSOFT_MX = ["mail.protection.outlook.com"];
+const WEBMAIL_MX = [
+  "aspmx.l.google.com", "google.com", "yahoodns.net", "yahoodns.com",
+  "icloud.com", "protonmail.ch", "protonmail.com", "zoho.com",
+  "gmx.net", "gmx.com", "messagingengine.com", "fastmail.com",
+  "outlook.com",
+];
+
+function emailDomain(email: string): string {
+  return email.split("@")[1]?.toLowerCase().replace(/\.$/, "") ?? "";
+}
+
+function providerOf(email: string): Exclude<ProviderFilter, "all" | "unknown"> {
+  const domain = emailDomain(email);
   if (
     domain === "onmicrosoft.com" ||
     domain.endsWith(".onmicrosoft.com") ||
@@ -28,23 +42,123 @@ function providerOf(email: string): Exclude<ProviderFilter, "all"> {
   return "business";
 }
 
+function normalizeMx(value: string): string {
+  return value.trim().toLowerCase().replace(/^\d+\s+/, "").replace(/\.$/, "");
+}
+
+function classifyMx(mxHosts: string[]): DnsProvider {
+  if (mxHosts.some((host) => MICROSOFT_MX.some((suffix) => host === suffix || host.endsWith(`.${suffix}`)))) {
+    return "microsoft365";
+  }
+  if (mxHosts.some((host) => WEBMAIL_MX.some((suffix) => host === suffix || host.endsWith(`.${suffix}`)))) {
+    return "webmail";
+  }
+  return mxHosts.length > 0 ? "business" : "unknown";
+}
+
+async function lookupMx(domain: string): Promise<DnsResult> {
+  const controller = new AbortController();
+  const timeout = window.setTimeout(() => controller.abort(), 8000);
+  try {
+    const url = new URL("https://cloudflare-dns.com/dns-query");
+    url.searchParams.set("name", domain);
+    url.searchParams.set("type", "MX");
+    const response = await fetch(url, {
+      headers: { accept: "application/dns-json" },
+      signal: controller.signal,
+    });
+    if (!response.ok) throw new Error(`DNS lookup failed (${response.status})`);
+    const data = (await response.json()) as {
+      Status?: number;
+      Answer?: Array<{ type?: number; data?: string }>;
+    };
+    if (data.Status !== 0) {
+      return { provider: "unknown", mx: [], checkedAt: Date.now() };
+    }
+    const mx = (data.Answer ?? [])
+      .filter((answer) => answer.type === 15 && typeof answer.data === "string")
+      .map((answer) => normalizeMx(answer.data!));
+    return { provider: classifyMx(mx), mx, checkedAt: Date.now() };
+  } finally {
+    window.clearTimeout(timeout);
+  }
+}
+
 export function ContactListFilter() {
   const [sourceText, setSourceText] = useState("");
   const [filter, setFilter] = useState<ProviderFilter>("all");
+  const [dnsResults, setDnsResults] = useState<Record<string, DnsResult>>({});
+  const [isClassifying, setIsClassifying] = useState(false);
+  const [dnsProgress, setDnsProgress] = useState({ done: 0, total: 0 });
+  const [dnsError, setDnsError] = useState("");
 
   const importedEmails = useMemo(() => emailsFromCsv(sourceText), [sourceText]);
+  const domainsToCheck = useMemo(
+    () => [...new Set(importedEmails.map(emailDomain).filter((domain) => domain && !WEBMAIL_DOMAINS.has(domain)))],
+    [importedEmails],
+  );
+
   const filteredEmails = useMemo(
     () =>
       importedEmails.filter((email) => {
         if (filter === "all") return true;
-        return providerOf(email) === filter;
+        const knownProvider = providerOf(email);
+        if (knownProvider === "webmail") return filter === "webmail";
+        if (filter === "unknown") return dnsResults[emailDomain(email)]?.provider === "unknown";
+        const dnsProvider = dnsResults[emailDomain(email)]?.provider;
+        if (filter === "microsoft365") return knownProvider === "microsoft365" || dnsProvider === "microsoft365";
+        if (filter === "webmail") return dnsProvider === "webmail";
+        return knownProvider === "business" && (!dnsProvider || dnsProvider === "business");
       }),
-    [filter, importedEmails],
+    [dnsResults, filter, importedEmails],
   );
 
   const handleFile = async (file?: File) => {
     if (!file) return;
     setSourceText(await file.text());
+    setDnsResults({});
+    setDnsError("");
+  };
+
+  const classifyDomains = async () => {
+    if (domainsToCheck.length === 0 || isClassifying) return;
+    setIsClassifying(true);
+    setDnsError("");
+    const pending = domainsToCheck.filter((domain) => !dnsResults[domain]);
+    setDnsProgress({ done: 0, total: pending.length });
+    let done = 0;
+    const nextResults: Record<string, DnsResult> = {};
+
+    // Limit concurrent public DNS requests to avoid flooding the resolver.
+    for (let index = 0; index < pending.length; index += 4) {
+      const batch = pending.slice(index, index + 4);
+      const results = await Promise.all(
+        batch.map(async (domain) => {
+          try {
+            return [domain, await lookupMx(domain)] as const;
+          } catch {
+            return [domain, { provider: "unknown", mx: [], checkedAt: Date.now() } as DnsResult] as const;
+          }
+        }),
+      );
+      for (const [domain, result] of results) {
+        nextResults[domain] = result;
+        done += 1;
+      }
+      setDnsProgress({ done, total: pending.length });
+    }
+
+    setDnsResults((current) => ({ ...current, ...nextResults }));
+    if (Object.values(nextResults).some((result) => result.provider === "unknown")) {
+      setDnsError("Some domains returned no MX record or could not be checked. They remain unclassified.");
+    }
+    setIsClassifying(false);
+  };
+
+  const handleSourceChange = (value: string) => {
+    setSourceText(value);
+    setDnsResults({});
+    setDnsError("");
   };
 
   const downloadCsv = () => {
@@ -57,6 +171,8 @@ export function ContactListFilter() {
     URL.revokeObjectURL(url);
   };
 
+  const checkedCount = domainsToCheck.filter((domain) => dnsResults[domain]).length;
+
   return (
     <section className="mt-10 border-2 border-foreground bg-card p-4 shadow-hard sm:p-6" aria-labelledby="contact-filter-heading">
       <div className="max-w-3xl">
@@ -65,7 +181,7 @@ export function ContactListFilter() {
           Filter an authorized contact list
         </h2>
         <p className="mt-2 text-sm text-muted-foreground">
-          Paste contacts you already have permission to use, or import a CSV/TXT file. This tool filters that supplied list; it does not search websites for provider-specific addresses.
+          Paste contacts you already have permission to use, or import a CSV/TXT file. This tool classifies only the supplied list; it does not search websites for provider-specific addresses.
         </p>
       </div>
 
@@ -77,7 +193,7 @@ export function ContactListFilter() {
           <textarea
             id="contact-list"
             value={sourceText}
-            onChange={(event) => setSourceText(event.target.value)}
+            onChange={(event) => handleSourceChange(event.target.value)}
             rows={6}
             placeholder="name@example.com, another@example.com"
             className="w-full border-2 border-foreground bg-background p-3 text-sm outline-hidden focus-visible:ring-3 focus-visible:ring-ring"
@@ -107,9 +223,10 @@ export function ContactListFilter() {
               className="h-11 w-full border-2 border-foreground bg-background px-3 text-sm"
             >
               <option value="all">All email addresses</option>
-              <option value="webmail">Webmail addresses only</option>
-              <option value="microsoft365">Recognized Microsoft 365 addresses only</option>
-              <option value="business">Other business-domain addresses</option>
+              <option value="webmail">Webmail-hosted addresses</option>
+              <option value="microsoft365">Microsoft 365-hosted addresses</option>
+              <option value="business">Other business mail providers</option>
+              <option value="unknown">Unknown / no MX result</option>
             </select>
           </div>
           <div className="flex flex-wrap items-center justify-between gap-3">
@@ -128,11 +245,24 @@ export function ContactListFilter() {
         </div>
       </div>
 
-      {filter === "microsoft365" && (
-        <p className="mt-3 text-xs text-muted-foreground">
-          Note: email addresses alone cannot reliably reveal Microsoft 365 hosting when a company uses its own domain. This filter identifies recognizable Microsoft 365 domains such as onmicrosoft.com and office365.com.
+      <div className="mt-4 flex flex-wrap items-center gap-3">
+        <button
+          type="button"
+          onClick={() => void classifyDomains()}
+          disabled={isClassifying || domainsToCheck.length === 0}
+          className="h-10 border-2 border-foreground bg-secondary px-4 text-sm font-semibold disabled:cursor-not-allowed disabled:opacity-50"
+        >
+          {isClassifying ? `Checking MX records… ${dnsProgress.done}/${dnsProgress.total}` : "Classify domains using DNS"}
+        </button>
+        <p className="text-xs text-muted-foreground" aria-live="polite">
+          {checkedCount} of {domainsToCheck.length} custom/public domains checked
         </p>
-      )}
+      </div>
+      <p className="mt-2 text-xs text-muted-foreground">
+        Uses public DNS MX records to identify the mail provider for each domain. Microsoft 365 is identified by MX hosts ending in mail.protection.outlook.com. A domain-level result does not confirm that an individual mailbox exists.
+      </p>
+      {dnsError && <p className="mt-2 text-xs text-amber-700" role="status">{dnsError}</p>}
+
       {filteredEmails.length > 0 && (
         <div className="mt-4 max-h-56 overflow-auto border border-border bg-background p-3">
           <ul className="space-y-1 font-mono text-xs">

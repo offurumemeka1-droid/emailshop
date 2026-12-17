@@ -1,4 +1,4 @@
-import { supabaseAdmin } from "@/integrations/supabase/client.server";
+import { senderSupabaseAdmin as supabaseAdmin } from "./sender-db.server";
 import { DEFAULT_BATCH_COOLDOWN_SECONDS, SEND_BATCH, type Letter, type SmtpSettings } from "./mail";
 import { sendLetters } from "./smtp.server";
 
@@ -9,6 +9,7 @@ export type SenderJobRow = {
   smtp_host: string;
   smtp_port: number;
   smtp_security: "ssl" | "starttls" | "none";
+  auth_method: string;
   smtp_username: string;
   smtp_password: string | null;
   from_name: string;
@@ -165,7 +166,7 @@ async function processSingleBatch(jobId?: string): Promise<{ active: boolean; do
       host: currentJob.smtp_host,
       port: currentJob.smtp_port,
       security: currentJob.smtp_security,
-      authMethod: (currentJob as any).auth_method || "plain",
+      authMethod: currentJob.auth_method || "plain",
       username: currentJob.smtp_username,
       password: currentJob.smtp_password,
       fromName: currentJob.from_name,

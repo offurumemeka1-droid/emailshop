@@ -66,8 +66,8 @@ function SendPage() {
   }));
   const [recipientsText, setRecipientsText] = useState<string>(() => savedDraft?.recipients ?? "");
 
-  // Default pause between emails: 1s
-  const [pauseSeconds, setPauseSeconds] = useState<(typeof PAUSE_CHOICES)[number]>(1);
+  // Avoid an unnecessary per-recipient delay; batch pacing remains enforced server-side.
+  const [pauseSeconds, setPauseSeconds] = useState<(typeof PAUSE_CHOICES)[number]>(0);
 
   // Default cooldown between 50-email batches: 1 minute (60 seconds)
   const [batchCooldownSeconds, setBatchCooldownSeconds] = useState<number>(DEFAULT_BATCH_COOLDOWN_SECONDS);
@@ -98,7 +98,7 @@ function SendPage() {
     enabled: Boolean(ownerKey),
     refetchInterval: (query) => {
       const status = query.state.data?.status;
-      return status === "queued" || status === "running" ? 2000 : false;
+      return status === "queued" || status === "running" ? 1000 : false;
     },
   });
 
@@ -121,7 +121,7 @@ function SendPage() {
         // Network or server retry on next tick
       }
       if (!cancelled) {
-        timer = setTimeout(tick, 3000);
+        timer = setTimeout(tick, 1000);
       }
     }
 
@@ -381,7 +381,7 @@ function SendPage() {
               </div>
               <p className="mt-1 text-xs text-muted-foreground">
                 {isCurrentlyWaitingCooldown
-                  ? `Pausing ${Math.round(jobCooldownSec / 60)} minutes between batches to protect your 500/hr limit. Keep this page open while sending continues.`
+                  ? `Pausing ${Math.round(jobCooldownSec / 60)} minutes between 50-recipient groups to stay within the configured 500/hour ceiling. Keep this page open while sending continues.`
                   : isBackgroundBusy
                     ? "Sending on the server in batches of 50. Keep this tab open while sending continues."
                     : `Finished at ${new Date(activeJob.updated_at).toLocaleTimeString()}`}

@@ -225,11 +225,6 @@ async function processSingleBatch(jobId?: string): Promise<{ active: boolean; do
       })
       .eq("id", currentJob.id);
 
-    if (isFinished) {
-
-
-    }
-
     return { active: !isFinished, doneBatch: true };
   } catch (err) {
     console.error("Sender batch execution caught error:", err);
@@ -257,11 +252,6 @@ async function processSingleBatch(jobId?: string): Promise<{ active: boolean; do
         updated_at: new Date().toISOString(),
       })
       .eq("id", currentJob.id);
-
-    if (isFinished) {
-
-
-    }
 
     return { active: !isFinished, doneBatch: true };
   } finally {

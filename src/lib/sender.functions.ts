@@ -42,7 +42,7 @@ const startJobInput = z.object({
   pauseMs: z.number().min(0).max(5000),
   batchCooldownSeconds: z.number()
     .int()
-    .min(0)
+    .min(DEFAULT_BATCH_COOLDOWN_SECONDS)
     .max(3600)
     .default(DEFAULT_BATCH_COOLDOWN_SECONDS),
 });

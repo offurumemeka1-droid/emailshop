@@ -206,8 +206,6 @@ export async function sendLetters(
   letter: Letter,
   recipients: string[],
   pauseMs: number,
-  onProgress?: (result: SendResult, index: number) => Promise<void> | void,
-  signal?: { shouldStop?: () => boolean },
 ): Promise<{ results: SendResult[]; error?: string }> {
   let conn: Connection | null = null;
   const helloName = resolveHeloName(s.fromEmail, s.host);
@@ -242,9 +240,6 @@ export async function sendLetters(
   const domain = helloName;
 
   for (const [i, to] of recipients.entries()) {
-    if (signal?.shouldStop?.()) {
-      break;
-    }
     if (i > 0 && pauseMs > 0) await new Promise((r) => setTimeout(r, pauseMs));
     const values = recipientValues(to, letter.emailUrl);
     try {
@@ -267,20 +262,12 @@ export async function sendLetters(
         }),
       );
       await conn.command(".", [250]);
-      const res: SendResult = { email: to, ok: true };
-      results.push(res);
-      if (onProgress) await onProgress(res, i);
+      results.push({ email: to, ok: true });
     } catch (err) {
-      const res: SendResult = { email: to, ok: false, error: friendlyError(err) };
-      results.push(res);
-      if (onProgress) await onProgress(res, i);
+      results.push({ email: to, ok: false, error: friendlyError(err) });
       if (!(err instanceof SmtpError)) {
-        // Connection dropped: report failure for remaining recipients in this attempt
-        for (const [offset, rest] of recipients.slice(i + 1).entries()) {
-          const restRes: SendResult = { email: rest, ok: false, error: friendlyError(err) };
-          results.push(restRes);
-          if (onProgress) await onProgress(restRes, i + 1 + offset);
-        }
+        // the connection itself broke: the rest of this group can't go out
+        for (const rest of recipients.slice(i + 1)) results.push({ email: rest, ok: false, error: friendlyError(err) });
         break;
       }
     }
@@ -289,10 +276,10 @@ export async function sendLetters(
   try {
     await conn.command("QUIT", [221]);
   } catch {
-    // Connection already closed
+    // connection already ended
   } finally {
     conn.close();
   }
 
   return { results };
-}
+  }

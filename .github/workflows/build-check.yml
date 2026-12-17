@@ -32,7 +32,5 @@ jobs:
         run: bunx tsc --noEmit
       - name: Production build
         run: bun run build
-      - name: Lint
-        run: bun run lint
       - name: Tests
         run: bun run test

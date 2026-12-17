@@ -150,35 +150,12 @@ export const startSenderJob = createServerFn({
       );
     }
 
-    // Process the first batch during this request. The user keeps the page open
-    // and can explicitly continue subsequent batches; no background worker is needed.
-    try {
-      await runSenderJobStep({ budgetMs: 25_000, jobId: job.id });
-    } catch (processingError) {
-      console.error("Initial sender execution error:", processingError);
-    }
-
-    const { data: latestJob, error: latestJobError } = await supabaseAdmin
-      .from("sender_jobs")
-      .select("status, next_index, sent_count, failed_count, error_message")
-      .eq("id", job.id)
-      .eq("owner_key", data.ownerKey)
-      .single();
-
-    if (latestJobError || !latestJob) {
-      throw new Error(
-        `Job was created but its sending status could not be read: ${latestJobError?.message ?? "Unknown database error"}`,
-      );
-    }
-
+    // Return immediately. The open Send page calls nudgeSenderProcessor for this
+    // exact job and keeps processing batches while the user remains on the page.
     return {
       jobId: job.id,
-      status: latestJob.status,
+      status: "queued",
       totalRecipients: recipients.length,
-      processedRecipients: latestJob.next_index ?? 0,
-      sentCount: latestJob.sent_count ?? 0,
-      failedCount: latestJob.failed_count ?? 0,
-      errorMessage: latestJob.error_message ?? null,
     };
   });
 

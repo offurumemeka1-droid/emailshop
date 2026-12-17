@@ -338,7 +338,7 @@ function SendPage() {
   const statusTitle = isCurrentlyWaitingCooldown
     ? `Batch of 50 finished · Next batch in ${cooldownTimerText}`
     : activeJob?.status === "running"
-      ? "Sending in background..."
+      ? "Sending..."
       : activeJob?.status === "queued"
         ? "Queued..."
         : activeJob?.status === "finished"
@@ -381,9 +381,9 @@ function SendPage() {
               </div>
               <p className="mt-1 text-xs text-muted-foreground">
                 {isCurrentlyWaitingCooldown
-                  ? `Pausing ${Math.round(jobCooldownSec / 60)} minutes between batches to protect your 500/hr limit. You can safely close this page.`
+                  ? `Pausing ${Math.round(jobCooldownSec / 60)} minutes between batches to protect your 500/hr limit. Keep this page open while sending continues.`
                   : isBackgroundBusy
-                    ? "Sending on the server in batches of 50. You can close this tab anytime."
+                    ? "Sending on the server in batches of 50. Keep this tab open while sending continues."
                     : `Finished at ${new Date(activeJob.updated_at).toLocaleTimeString()}`}
               </p>
             </div>

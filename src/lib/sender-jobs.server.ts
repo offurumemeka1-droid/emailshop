@@ -36,7 +36,7 @@ const activeJobsInFlight = new Set<string>();
 
 // Distributed lease lock: if a job was updated within the last 45s and is actively sending,
 // concurrent workers back off so they do not open conflicting SMTP sessions.
-const LEASE_LOCK_MS = 45_000;
+const LEASE_LOCK_MS = 5 * 60_000;
 
 // Keep each HTTP invocation short; the browser requests the next chunk.
 // The existing SEND_BATCH value remains the provider/rate-limit boundary.
@@ -141,7 +141,7 @@ async function processSingleBatch(jobId?: string): Promise<{ active: boolean; do
   }
 
   // Renew lease lock at current index so concurrent workers see this job as occupied
-  const { data: claimed, error: claimError } = await supabaseAdmin
+  let claimQuery = supabaseAdmin
     .from("sender_jobs")
     .update({
       status: "running",
@@ -149,6 +149,17 @@ async function processSingleBatch(jobId?: string): Promise<{ active: boolean; do
     })
     .eq("id", currentJob.id)
     .eq("next_index", startIdx)
+    .eq("status", currentJob.status);
+
+  // A running job can only be reclaimed after the five-minute lease expires.
+  if (currentJob.status === "running") {
+    claimQuery = claimQuery.lt(
+      "updated_at",
+      new Date(Date.now() - LEASE_LOCK_MS).toISOString(),
+    );
+  }
+
+  const { data: claimed, error: claimError } = await claimQuery
     .select("id")
     .maybeSingle();
 

@@ -43,12 +43,11 @@ const LEASE_LOCK_MS = 45_000;
 const PROCESS_CHUNK_SIZE = 50;
 
 /** Executes one atomic batch of emails for the oldest active sender job. */
-async function processSingleBatch(jobId?: string): Promise<{ active: boolean; doneBatch: boolean; waitingCooldown?: boolean }> {
+async function processSingleBatch(
+  jobId?: string,
+): Promise<{ active: boolean; doneBatch: boolean; waitingCooldown?: boolean }> {
   // Process only the requested job when an ID is supplied; otherwise process the oldest active job.
-  let jobQuery = supabaseAdmin
-    .from("sender_jobs")
-    .select("*")
-    .in("status", ["queued", "running"]);
+  let jobQuery = supabaseAdmin.from("sender_jobs").select("*").in("status", ["queued", "running"]);
   if (jobId) jobQuery = jobQuery.eq("id", jobId);
   const { data: job, error } = await jobQuery
     .order("created_at", { ascending: true })
@@ -56,8 +55,6 @@ async function processSingleBatch(jobId?: string): Promise<{ active: boolean; do
     .maybeSingle();
 
   if (error || !job) {
-
-
     return { active: false, doneBatch: false };
   }
 
@@ -65,8 +62,6 @@ async function processSingleBatch(jobId?: string): Promise<{ active: boolean; do
 
   // Check if stopped or missing credentials
   if (currentJob.status === "stopped") {
-
-
     return { active: false, doneBatch: false };
   }
 
@@ -79,7 +74,6 @@ async function processSingleBatch(jobId?: string): Promise<{ active: boolean; do
         updated_at: new Date().toISOString(),
       })
       .eq("id", currentJob.id);
-
 
     return { active: false, doneBatch: false };
   }
@@ -124,7 +118,6 @@ async function processSingleBatch(jobId?: string): Promise<{ active: boolean; do
       })
       .eq("id", currentJob.id);
 
-
     return { active: false, doneBatch: true };
   }
 
@@ -138,7 +131,6 @@ async function processSingleBatch(jobId?: string): Promise<{ active: boolean; do
         updated_at: new Date().toISOString(),
       })
       .eq("id", currentJob.id);
-
 
     return { active: false, doneBatch: true };
   }
@@ -184,7 +176,11 @@ async function processSingleBatch(jobId?: string): Promise<{ active: boolean; do
     // Send batch over SMTP connection
     const batchResult = await sendLetters(smtp, letter, batch, currentJob.pause_ms);
     const outcomes = batchResult.error
-      ? batch.map((email) => ({ email, ok: false, error: batchResult.error ?? "Connection failed." }))
+      ? batch.map((email) => ({
+          email,
+          ok: false,
+          error: batchResult.error ?? "Connection failed.",
+        }))
       : batchResult.results;
 
     const newlySent = outcomes.filter((o) => o.ok).length;
@@ -200,12 +196,11 @@ async function processSingleBatch(jobId?: string): Promise<{ active: boolean; do
       .single();
 
     if (!refreshedJob || refreshedJob.status === "stopped") {
-
-
       return { active: false, doneBatch: true };
     }
 
-    const existingOutcomes = (refreshedJob?.outcomes as Array<{ email: string; ok: boolean; error?: string }>) || [];
+    const existingOutcomes =
+      (refreshedJob?.outcomes as Array<{ email: string; ok: boolean; error?: string }>) || [];
     const updatedOutcomes = [...existingOutcomes, ...outcomes];
     const updatedSent = (refreshedJob?.sent_count ?? 0) + newlySent;
     const updatedFailed = (refreshedJob?.failed_count ?? 0) + newlyFailed;
@@ -239,7 +234,8 @@ async function processSingleBatch(jobId?: string): Promise<{ active: boolean; do
       .eq("id", currentJob.id)
       .maybeSingle();
 
-    const existingOutcomes = (refreshedJob?.outcomes as Array<{ email: string; ok: boolean; error?: string }>) || [];
+    const existingOutcomes =
+      (refreshedJob?.outcomes as Array<{ email: string; ok: boolean; error?: string }>) || [];
 
     await supabaseAdmin
       .from("sender_jobs")

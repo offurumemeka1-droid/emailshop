@@ -53,8 +53,15 @@ const MAX_EMAILS = VERIFIER_LIMIT;
 const MAX_IMPORT_BYTES = 10 * 1024 * 1024; // 10 MB
 const SHOWN_ROWS = 1000;
 
-
-type MailHostCategory = "cpanel" | "likely-cpanel" | "namecheap-webmail" | "namecheap-private-email" | "microsoft365" | "likely-microsoft365" | "other" | "unknown";
+type MailHostCategory =
+  | "cpanel"
+  | "likely-cpanel"
+  | "namecheap-webmail"
+  | "namecheap-private-email"
+  | "microsoft365"
+  | "likely-microsoft365"
+  | "other"
+  | "unknown";
 type ContactFilter = "all" | "cpanel" | "microsoft365" | "other" | "unknown";
 
 type MailHostResult = { category: MailHostCategory; mx: string[]; signals: string[] };
@@ -64,19 +71,28 @@ function getEmailDomain(email: string): string {
 }
 
 function normalizeMxHost(value: string): string {
-  return value.trim().toLowerCase().replace(/^\d+\s+/, "").replace(/\.$/, "");
+  return value
+    .trim()
+    .toLowerCase()
+    .replace(/^\d+\s+/, "")
+    .replace(/\.$/, "");
 }
 
 function isHostOrSubdomain(host: string, domain: string): boolean {
   return host === domain || host.endsWith("." + domain);
 }
 
-function classifyMailHost(mx: string[], signals: string[], matchingServiceIps: boolean, matchingCpanelServiceIps: boolean, domain: string): MailHostCategory {
+function classifyMailHost(
+  mx: string[],
+  signals: string[],
+  matchingServiceIps: boolean,
+  matchingCpanelServiceIps: boolean,
+  domain: string,
+): MailHostCategory {
   // Namecheap Private Email is a hosted mail product, not cPanel, but it is
   // included in the combined cPanel/Namecheap filter requested in the UI.
-  if (mx.some((host) =>
-    isHostOrSubdomain(host, "privateemail.com")
-  )) return "namecheap-private-email";
+  if (mx.some((host) => isHostOrSubdomain(host, "privateemail.com")))
+    return "namecheap-private-email";
 
   // Namecheap shared-hosting mail uses web-hosting.com MX infrastructure.
   if (mx.some((host) => isHostOrSubdomain(host, "web-hosting.com"))) {
@@ -84,47 +100,72 @@ function classifyMailHost(mx: string[], signals: string[], matchingServiceIps: b
   }
 
   // Exchange Online is identified before generic hosting signals.
-  if (mx.some((host) =>
-    isHostOrSubdomain(host, "mail.protection.outlook.com") ||
-    isHostOrSubdomain(host, "mail.eo.outlook.com")
-  )) return "microsoft365";
+  if (
+    mx.some(
+      (host) =>
+        isHostOrSubdomain(host, "mail.protection.outlook.com") ||
+        isHostOrSubdomain(host, "mail.eo.outlook.com"),
+    )
+  )
+    return "microsoft365";
 
   // Microsoft 365 may retain a custom-domain MX during staged migrations.
   // Autodiscover is a strong supporting signal; SPF alone is not proof.
   if (
     signals.includes("Microsoft 365 autodiscover CNAME") ||
     signals.includes("Microsoft 365 autodiscover SRV")
-  ) return "likely-microsoft365";
+  )
+    return "likely-microsoft365";
 
   // An SRV record pointing to cPanel's official discovery endpoint is a
   // strong cPanel signal, including domains whose MX hostname is generic.
   if (signals.includes("cPanel autodiscover SRV")) return "cpanel";
 
   const cpanelSignals = [
-    "cpanel.net", "web-hosting.com", "jellyfish.systems",
-    "websitewelcome.com", "hostgator.com", "bluehost.com",
-    "siteground.biz", "dreamhost.com", "hostinger.com",
-    "a2hosting.com", "inmotionhosting.com", "liquidweb.com",
-    "knownhost.com", "hostwinds.com", "greengeeks.net",
+    "cpanel.net",
+    "web-hosting.com",
+    "jellyfish.systems",
+    "websitewelcome.com",
+    "hostgator.com",
+    "bluehost.com",
+    "siteground.biz",
+    "dreamhost.com",
+    "hostinger.com",
+    "a2hosting.com",
+    "inmotionhosting.com",
+    "liquidweb.com",
+    "knownhost.com",
+    "hostwinds.com",
+    "greengeeks.net",
   ];
-  if (mx.some((host) =>
-    host.includes("cpanel") ||
-    cpanelSignals.some((domain) => isHostOrSubdomain(host, domain))
-  )) return "cpanel";
+  if (
+    mx.some(
+      (host) =>
+        host.includes("cpanel") || cpanelSignals.some((domain) => isHostOrSubdomain(host, domain)),
+    )
+  )
+    return "cpanel";
 
   // Generic mail.<domain> MX records are common across many providers and
   // are not enough by themselves. A shared IP with cPanel-specific service
   // names (webmail/cpanel/whm/cpcontacts/cpcalendars) is stronger evidence.
   const usesDomainMailMx = mx.some((host) => host === `mail.${domain}`);
   if (usesDomainMailMx && matchingCpanelServiceIps) return "likely-cpanel";
-  if (usesDomainMailMx && matchingServiceIps && signals.includes("Autoconfig/autodiscover shares mail-server IP")) {
+  if (
+    usesDomainMailMx &&
+    matchingServiceIps &&
+    signals.includes("Autoconfig/autodiscover shares mail-server IP")
+  ) {
     return "likely-cpanel";
   }
 
   return mx.length > 0 ? "other" : "unknown";
 }
 
-async function queryDns(domain: string, type: "MX" | "SRV" | "A" | "AAAA" | "CNAME" | "TXT"): Promise<string[]> {
+async function queryDns(
+  domain: string,
+  type: "MX" | "SRV" | "A" | "AAAA" | "CNAME" | "TXT",
+): Promise<string[]> {
   const url = new URL("https://cloudflare-dns.com/dns-query");
   url.searchParams.set("name", domain);
   url.searchParams.set("type", type);
@@ -146,8 +187,16 @@ async function queryDns(domain: string, type: "MX" | "SRV" | "A" | "AAAA" | "CNA
 async function lookupMailHost(domain: string): Promise<MailHostResult> {
   const serviceNames = ["webmail", "cpanel", "whm", "cpcontacts", "cpcalendars"];
   const [
-    mxRaw, srvRaw, autoDiscoverCname, rootTxt, mailA, mailAAAA,
-    autoConfigA, autoConfigAAAA, autoDiscoverA, autoDiscoverAAAA,
+    mxRaw,
+    srvRaw,
+    autoDiscoverCname,
+    rootTxt,
+    mailA,
+    mailAAAA,
+    autoConfigA,
+    autoConfigAAAA,
+    autoDiscoverA,
+    autoDiscoverAAAA,
     ...cpanelServiceRecords
   ] = await Promise.all([
     queryDns(domain, "MX"),
@@ -171,7 +220,12 @@ async function lookupMailHost(domain: string): Promise<MailHostResult> {
     .map((record) => normalizeMxHost(record));
   const srvTargets = srvRaw.map((record) => record.split(/\s+/).at(-1) ?? "");
   const signals: string[] = [];
-  if (autoDiscoverCname.some((target) => target === "autodiscover.outlook.com" || target.endsWith(".autodiscover.outlook.com"))) {
+  if (
+    autoDiscoverCname.some(
+      (target) =>
+        target === "autodiscover.outlook.com" || target.endsWith(".autodiscover.outlook.com"),
+    )
+  ) {
     signals.push("Microsoft 365 autodiscover CNAME");
   }
   if (srvTargets.some((target) => target === "autodiscover.outlook.com")) {
@@ -184,7 +238,12 @@ async function lookupMailHost(domain: string): Promise<MailHostResult> {
     signals.push("cPanel autodiscover SRV");
   }
 
-  const serviceIps = new Set([...autoConfigA, ...autoConfigAAAA, ...autoDiscoverA, ...autoDiscoverAAAA]);
+  const serviceIps = new Set([
+    ...autoConfigA,
+    ...autoConfigAAAA,
+    ...autoDiscoverA,
+    ...autoDiscoverAAAA,
+  ]);
   const mailIps = new Set([...mailA, ...mailAAAA]);
   const matchingServiceIps = [...mailIps].some((ip) => serviceIps.has(ip));
   if (matchingServiceIps) signals.push("Autoconfig/autodiscover shares mail-server IP");
@@ -309,7 +368,10 @@ function Verify() {
   }, [activeJob]);
 
   const list = useMemo(() => parseEmailList(text), [text]);
-  const uniqueDomains = useMemo(() => [...new Set(list.map(getEmailDomain).filter(Boolean))], [list]);
+  const uniqueDomains = useMemo(
+    () => [...new Set(list.map(getEmailDomain).filter(Boolean))],
+    [list],
+  );
 
   const classifyInputDomains = async () => {
     if (isClassifyingHosts || uniqueDomains.length === 0) return;
@@ -322,17 +384,30 @@ function Verify() {
     try {
       for (let index = 0; index < pending.length; index += 4) {
         const batch = pending.slice(index, index + 4);
-        const checked = await Promise.all(batch.map(async (domain) => {
-          try { return [domain, await lookupMailHost(domain)] as const; }
-          catch { return [domain, { category: "unknown", mx: [], signals: [] } as MailHostResult] as const; }
-        }));
-        for (const [domain, result] of checked) { next[domain] = result; done += 1; }
+        const checked = await Promise.all(
+          batch.map(async (domain) => {
+            try {
+              return [domain, await lookupMailHost(domain)] as const;
+            } catch {
+              return [
+                domain,
+                { category: "unknown", mx: [], signals: [] } as MailHostResult,
+              ] as const;
+            }
+          }),
+        );
+        for (const [domain, result] of checked) {
+          next[domain] = result;
+          done += 1;
+        }
         setHostProgress({ done, total: pending.length });
       }
       setMailHostResults((current) => ({ ...current, ...next }));
-      setHostLookupMessage(Object.values(next).some((r) => r.category === "unknown")
-        ? "Some domains had no MX record or could not be checked; those are marked unknown."
-        : "Domain mail-host classification completed.");
+      setHostLookupMessage(
+        Object.values(next).some((r) => r.category === "unknown")
+          ? "Some domains had no MX record or could not be checked; those are marked unknown."
+          : "Domain mail-host classification completed.",
+      );
     } finally {
       setIsClassifyingHosts(false);
     }
@@ -341,24 +416,44 @@ function Verify() {
   const hostCategoryFor = (email: string) => mailHostResults[getEmailDomain(email)]?.category;
   const hostCategoryCounts = useMemo(() => {
     const counts: Record<MailHostCategory, number> = {
-      cpanel: 0, "likely-cpanel": 0, "namecheap-webmail": 0,
-      "namecheap-private-email": 0, microsoft365: 0,
-      "likely-microsoft365": 0, other: 0, unknown: 0,
+      cpanel: 0,
+      "likely-cpanel": 0,
+      "namecheap-webmail": 0,
+      "namecheap-private-email": 0,
+      microsoft365: 0,
+      "likely-microsoft365": 0,
+      other: 0,
+      unknown: 0,
     };
     for (const result of Object.values(mailHostResults)) counts[result.category] += 1;
     return counts;
   }, [mailHostResults]);
 
-  const cpanelWebmailCount = hostCategoryCounts.cpanel + hostCategoryCounts["likely-cpanel"] + hostCategoryCounts["namecheap-webmail"] + hostCategoryCounts["namecheap-private-email"];
+  const cpanelWebmailCount =
+    hostCategoryCounts.cpanel +
+    hostCategoryCounts["likely-cpanel"] +
+    hostCategoryCounts["namecheap-webmail"] +
+    hostCategoryCounts["namecheap-private-email"];
 
-  const filteredContacts = useMemo(() => list.filter((email) => {
-    if (contactFilter === "all") return true;
-    const category = hostCategoryFor(email);
-    if (contactFilter === "cpanel") return category === "cpanel" || category === "likely-cpanel" || category === "namecheap-webmail" || category === "namecheap-private-email";
-    if (contactFilter === "microsoft365") return category === "microsoft365" || category === "likely-microsoft365";
-    if (contactFilter === "unknown") return category === "unknown";
-    return category === "other";
-  }), [list, contactFilter, mailHostResults]);
+  const filteredContacts = useMemo(
+    () =>
+      list.filter((email) => {
+        if (contactFilter === "all") return true;
+        const category = hostCategoryFor(email);
+        if (contactFilter === "cpanel")
+          return (
+            category === "cpanel" ||
+            category === "likely-cpanel" ||
+            category === "namecheap-webmail" ||
+            category === "namecheap-private-email"
+          );
+        if (contactFilter === "microsoft365")
+          return category === "microsoft365" || category === "likely-microsoft365";
+        if (contactFilter === "unknown") return category === "unknown";
+        return category === "other";
+      }),
+    [list, contactFilter, mailHostResults],
+  );
 
   const importFile = async (file: File) => {
     if (file.size > MAX_IMPORT_BYTES) {
@@ -450,7 +545,8 @@ function Verify() {
   const results = activeJob?.results ?? [];
   const processedCount = results.length;
   const totalCount = activeJob?.total_emails ?? 0;
-  const percent = totalCount > 0 ? Math.min(100, Math.round((processedCount / totalCount) * 100)) : 0;
+  const percent =
+    totalCount > 0 ? Math.min(100, Math.round((processedCount / totalCount) * 100)) : 0;
 
   // Filter valid results (also guards against blocked providers)
   const validResults = useMemo(
@@ -496,7 +592,8 @@ function Verify() {
           Check a list before you send.
         </h1>
         <p className="mt-4 text-lg text-muted-foreground">
-          Paste addresses or import a file. Email Shop verifies your list in the background on the server, so checking continues even if you close the site.
+          Paste addresses or import a file. Email Shop verifies your list in the background on the
+          server, so checking continues even if you close the site.
         </p>
       </section>
 
@@ -516,7 +613,8 @@ function Verify() {
                 </h2>
               </div>
               <p className="mt-1 text-sm text-muted-foreground">
-                {processedCount.toLocaleString("en-US")} of {totalCount.toLocaleString("en-US")} emails checked ({percent}%)
+                {processedCount.toLocaleString("en-US")} of {totalCount.toLocaleString("en-US")}{" "}
+                emails checked ({percent}%)
                 {isRunning && " · You can safely close or leave this page"}
               </p>
             </div>
@@ -614,8 +712,18 @@ function Verify() {
         <div className="mt-4 rounded-xl border border-border/70 bg-muted/20 p-4">
           <div className="flex flex-wrap items-end justify-between gap-3">
             <div className="min-w-0 flex-1">
-              <label htmlFor="verifier-show-contacts" className="mb-1.5 block text-sm font-semibold">Show contacts</label>
-              <select id="verifier-show-contacts" value={contactFilter} onChange={(e) => setContactFilter(e.target.value as ContactFilter)} className="h-11 w-full rounded-lg border border-input bg-background px-3 text-sm">
+              <label
+                htmlFor="verifier-show-contacts"
+                className="mb-1.5 block text-sm font-semibold"
+              >
+                Show contacts
+              </label>
+              <select
+                id="verifier-show-contacts"
+                value={contactFilter}
+                onChange={(e) => setContactFilter(e.target.value as ContactFilter)}
+                className="h-11 w-full rounded-lg border border-input bg-background px-3 text-sm"
+              >
                 <option value="all">All email addresses</option>
                 <option value="cpanel">cPanel + Namecheap Webmail / Private Email</option>
                 <option value="microsoft365">Microsoft 365 (confirmed + likely)</option>
@@ -623,22 +731,88 @@ function Verify() {
                 <option value="unknown">Unconfirmed / DNS unavailable</option>
               </select>
             </div>
-            <Button type="button" variant="outline" disabled={isClassifyingHosts || uniqueDomains.length === 0} onClick={() => void classifyInputDomains()}>{isClassifyingHosts ? `Classifying… ${hostProgress.done}/${hostProgress.total}` : "Classify domains"}</Button>
+            <Button
+              type="button"
+              variant="outline"
+              disabled={isClassifyingHosts || uniqueDomains.length === 0}
+              onClick={() => void classifyInputDomains()}
+            >
+              {isClassifyingHosts
+                ? `Classifying… ${hostProgress.done}/${hostProgress.total}`
+                : "Classify domains"}
+            </Button>
           </div>
           <div className="mt-3 flex flex-wrap items-center justify-between gap-3">
-            <p className="text-sm text-muted-foreground" aria-live="polite">Showing <strong>{filteredContacts.length.toLocaleString("en-US")}</strong> of {list.length.toLocaleString("en-US")} contacts</p>
-            <Button type="button" variant="outline" disabled={filteredContacts.length === 0} onClick={() => { const csv = toCsv([["Email"], ...filteredContacts.map((email) => [email])]); downloadText(`verifier-contacts-${contactFilter}.csv`, csv); }}>Export filtered CSV</Button>
+            <p className="text-sm text-muted-foreground" aria-live="polite">
+              Showing <strong>{filteredContacts.length.toLocaleString("en-US")}</strong> of{" "}
+              {list.length.toLocaleString("en-US")} contacts
+            </p>
+            <Button
+              type="button"
+              variant="outline"
+              disabled={filteredContacts.length === 0}
+              onClick={() => {
+                const csv = toCsv([["Email"], ...filteredContacts.map((email) => [email])]);
+                downloadText(`verifier-contacts-${contactFilter}.csv`, csv);
+              }}
+            >
+              Export filtered CSV
+            </Button>
           </div>
-          {hostLookupMessage && <p className="mt-2 text-xs text-muted-foreground" role="status">{hostLookupMessage}</p>}
-          {Object.keys(mailHostResults).length > 0 && <p className="mt-2 text-xs text-muted-foreground">Checked {Object.keys(mailHostResults).length.toLocaleString("en-US")} domains: cPanel Webmail (including likely cPanel, Namecheap Webmail and Private Email) {cpanelWebmailCount.toLocaleString("en-US")}, likely cPanel {hostCategoryCounts["likely-cpanel"]}, Namecheap Webmail {hostCategoryCounts["namecheap-webmail"]}, Microsoft 365 {hostCategoryCounts.microsoft365}, likely Microsoft 365 {hostCategoryCounts["likely-microsoft365"]}, other {hostCategoryCounts.other}, unknown {hostCategoryCounts.unknown}.</p>}
-          <p className="mt-2 text-xs text-muted-foreground">The combined cPanel/Namecheap filter includes confirmed/likely cPanel, Namecheap shared-hosting Webmail (web-hosting.com MX), and Namecheap Private Email (privateemail.com MX). Namecheap Private Email is included in the cPanel Webmail count for filtering and reporting, although its underlying mail service is technically separate from cPanel. cPanel detection also checks known hosting MX fingerprints, cPanel’s official autodiscover SRV record, and whether mail.&lt;domain&gt; shares an IP with cPanel service hostnames such as webmail, cpanel, WHM, cpcontacts or cpcalendars. A shared IP is marked likely cPanel, not confirmed. Microsoft 365 detection checks Exchange Online MX and official autodiscover records. DNS cannot prove that an individual mailbox exists. This classification does not change verification status.</p>
-          {filteredContacts.length > 0 && <div className="mt-4 max-h-56 overflow-auto rounded-lg border border-border bg-background p-3"><ul className="space-y-1 font-mono text-xs">{filteredContacts.slice(0, 100).map((email) => <li key={email}>{email}</li>)}</ul>{filteredContacts.length > 100 && <p className="mt-2 text-xs text-muted-foreground">Preview limited to 100 addresses. Export includes all {filteredContacts.length.toLocaleString("en-US")}.</p>}</div>}
+          {hostLookupMessage && (
+            <p className="mt-2 text-xs text-muted-foreground" role="status">
+              {hostLookupMessage}
+            </p>
+          )}
+          {Object.keys(mailHostResults).length > 0 && (
+            <p className="mt-2 text-xs text-muted-foreground">
+              Checked {Object.keys(mailHostResults).length.toLocaleString("en-US")} domains: cPanel
+              Webmail (including likely cPanel, Namecheap Webmail and Private Email){" "}
+              {cpanelWebmailCount.toLocaleString("en-US")}, likely cPanel{" "}
+              {hostCategoryCounts["likely-cpanel"]}, Namecheap Webmail{" "}
+              {hostCategoryCounts["namecheap-webmail"]}, Microsoft 365{" "}
+              {hostCategoryCounts.microsoft365}, likely Microsoft 365{" "}
+              {hostCategoryCounts["likely-microsoft365"]}, other {hostCategoryCounts.other}, unknown{" "}
+              {hostCategoryCounts.unknown}.
+            </p>
+          )}
+          <p className="mt-2 text-xs text-muted-foreground">
+            The combined cPanel/Namecheap filter includes confirmed/likely cPanel, Namecheap
+            shared-hosting Webmail (web-hosting.com MX), and Namecheap Private Email
+            (privateemail.com MX). Namecheap Private Email is included in the cPanel Webmail count
+            for filtering and reporting, although its underlying mail service is technically
+            separate from cPanel. cPanel detection also checks known hosting MX fingerprints,
+            cPanel’s official autodiscover SRV record, and whether mail.&lt;domain&gt; shares an IP
+            with cPanel service hostnames such as webmail, cpanel, WHM, cpcontacts or cpcalendars. A
+            shared IP is marked likely cPanel, not confirmed. Microsoft 365 detection checks
+            Exchange Online MX and official autodiscover records. DNS cannot prove that an
+            individual mailbox exists. This classification does not change verification status.
+          </p>
+          {filteredContacts.length > 0 && (
+            <div className="mt-4 max-h-56 overflow-auto rounded-lg border border-border bg-background p-3">
+              <ul className="space-y-1 font-mono text-xs">
+                {filteredContacts.slice(0, 100).map((email) => (
+                  <li key={email}>{email}</li>
+                ))}
+              </ul>
+              {filteredContacts.length > 100 && (
+                <p className="mt-2 text-xs text-muted-foreground">
+                  Preview limited to 100 addresses. Export includes all{" "}
+                  {filteredContacts.length.toLocaleString("en-US")}.
+                </p>
+              )}
+            </div>
+          )}
         </div>
 
         <textarea
           id="verifier-input"
           value={text}
-          onChange={(e) => { setText(e.target.value); setMailHostResults({}); setHostLookupMessage(""); }}
+          onChange={(e) => {
+            setText(e.target.value);
+            setMailHostResults({});
+            setHostLookupMessage("");
+          }}
           rows={10}
           disabled={isRunning}
           placeholder="sales@company.com&#10;contact@agency.org&#10;info@domain.co.uk"
@@ -700,7 +874,8 @@ function Verify() {
         <section className="mt-8 rounded-2xl border border-border/80 bg-card p-6 shadow-sm">
           <h2 className="font-display text-lg font-bold">Verification Results</h2>
           <p className="mt-1 text-sm text-muted-foreground">
-            Showing first {Math.min(results.length, SHOWN_ROWS).toLocaleString("en-US")} results. Download CSV for the full report.
+            Showing first {Math.min(results.length, SHOWN_ROWS).toLocaleString("en-US")} results.
+            Download CSV for the full report.
           </p>
 
           <div className="mt-4 max-h-96 overflow-y-auto rounded-xl border border-border/60">
@@ -717,7 +892,9 @@ function Verify() {
                   <tr key={i} className="hover:bg-muted/20">
                     <td className="px-4 py-2 font-medium">{r.email}</td>
                     <td className="px-4 py-2">
-                      <span className={`inline-block rounded px-2 py-0.5 text-[11px] font-semibold ${STATUS[r.status].className}`}>
+                      <span
+                        className={`inline-block rounded px-2 py-0.5 text-[11px] font-semibold ${STATUS[r.status].className}`}
+                      >
                         {STATUS[r.status].label}
                       </span>
                     </td>
@@ -729,10 +906,7 @@ function Verify() {
           </div>
 
           <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
-            <Link
-              to="/send"
-              className="text-sm font-semibold text-brand hover:underline"
-            >
+            <Link to="/send" className="text-sm font-semibold text-brand hover:underline">
               Open in Sender &rarr;
             </Link>
             <div className="flex flex-wrap items-center gap-2">

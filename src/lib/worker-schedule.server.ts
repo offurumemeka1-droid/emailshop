@@ -39,10 +39,7 @@ export async function syncWorkerSchedule(): Promise<boolean> {
       verifierCount = 0;
     }
 
-    const isAnyActive =
-      (extractionCount ?? 0) > 0 ||
-      senderCount > 0 ||
-      verifierCount > 0;
+    const isAnyActive = (extractionCount ?? 0) > 0 || senderCount > 0 || verifierCount > 0;
 
     await supabaseAdmin.rpc("set_extraction_worker", { p_active: isAnyActive });
     return isAnyActive;

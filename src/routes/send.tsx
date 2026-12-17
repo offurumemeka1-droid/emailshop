@@ -42,7 +42,10 @@ export const Route = createFileRoute("/send")({
   head: () => ({
     meta: [
       { title: "Sender · Email Shop" },
-      { name: "description", content: "Send HTML or plain-text letters with your own SMTP server." },
+      {
+        name: "description",
+        content: "Send HTML or plain-text letters with your own SMTP server.",
+      },
     ],
   }),
 });
@@ -70,7 +73,9 @@ function SendPage() {
   const [pauseSeconds, setPauseSeconds] = useState<(typeof PAUSE_CHOICES)[number]>(0);
 
   // Default cooldown between 50-email batches: 1 minute (60 seconds)
-  const [batchCooldownSeconds, setBatchCooldownSeconds] = useState<number>(DEFAULT_BATCH_COOLDOWN_SECONDS);
+  const [batchCooldownSeconds, setBatchCooldownSeconds] = useState<number>(
+    DEFAULT_BATCH_COOLDOWN_SECONDS,
+  );
 
   const [testRecipient, setTestRecipient] = useState("");
   const [showPreview, setShowPreview] = useState(false);
@@ -265,7 +270,9 @@ function SendPage() {
       setRecipientsText(updated);
 
       if (newEmails.length > spaceLeft) {
-        toast.warning(`Added ${toAdd.length} emails. Reached maximum capacity of ${SENDER_LIMIT.toLocaleString()}.`);
+        toast.warning(
+          `Added ${toAdd.length} emails. Reached maximum capacity of ${SENDER_LIMIT.toLocaleString()}.`,
+        );
       } else {
         toast.success(`Imported ${toAdd.length} email addresses.`);
       }
@@ -302,28 +309,33 @@ function SendPage() {
     letter.emailUrl,
   );
   const previewSubject = fillPlaceholders(letter.subject || "(No subject)", previewValues, false);
-  const previewHtml = fillPlaceholders(letter.html || "<p><i>(No HTML letter written)</i></p>", previewValues, true);
+  const previewHtml = fillPlaceholders(
+    letter.html || "<p><i>(No HTML letter written)</i></p>",
+    previewValues,
+    true,
+  );
   const previewText = fillPlaceholders(
     letter.text || "(Plain text will be automatically generated from HTML)",
     previewValues,
     false,
   );
 
-  const outcomes = (activeJob?.outcomes as { email: string; ok: boolean; error?: string }[] | null) ?? [];
+  const outcomes =
+    (activeJob?.outcomes as { email: string; ok: boolean; error?: string }[] | null) ?? [];
   const sent = activeJob?.sent_count ?? 0;
   const failed = outcomes.filter((o) => !o.ok);
   const totalRecipients = activeJob?.total_recipients ?? 0;
   const totalProcessed = sent + failed.length;
-  const progressPercent = totalRecipients > 0 ? Math.min(100, Math.round((totalProcessed / totalRecipients) * 100)) : 0;
+  const progressPercent =
+    totalRecipients > 0 ? Math.min(100, Math.round((totalProcessed / totalRecipients) * 100)) : 0;
 
   // Compute cooldown countdown state
-  const jobCooldownSec = (activeJob as { batch_cooldown_seconds?: number } | null)?.batch_cooldown_seconds ?? DEFAULT_BATCH_COOLDOWN_SECONDS;
+  const jobCooldownSec =
+    (activeJob as { batch_cooldown_seconds?: number } | null)?.batch_cooldown_seconds ??
+    DEFAULT_BATCH_COOLDOWN_SECONDS;
   const nextIdx = (activeJob as { next_index?: number } | null)?.next_index ?? 0;
   const isBetweenBatches =
-    isBackgroundBusy &&
-    nextIdx > 0 &&
-    nextIdx < totalRecipients &&
-    jobCooldownSec > 0;
+    isBackgroundBusy && nextIdx > 0 && nextIdx < totalRecipients && jobCooldownSec > 0;
 
   const elapsedSinceUpdateSec = activeJob?.updated_at
     ? Math.floor((now - new Date(activeJob.updated_at).getTime()) / 1000)
@@ -391,11 +403,21 @@ function SendPage() {
 
             <div className="flex items-center gap-2">
               {isBackgroundBusy ? (
-                <Button size="sm" variant="destructive" onClick={() => stopMutation.mutate()} disabled={stopMutation.isPending}>
+                <Button
+                  size="sm"
+                  variant="destructive"
+                  onClick={() => stopMutation.mutate()}
+                  disabled={stopMutation.isPending}
+                >
                   Stop sending
                 </Button>
               ) : (
-                <Button size="sm" variant="outline" onClick={() => clearMutation.mutate()} disabled={clearMutation.isPending}>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() => clearMutation.mutate()}
+                  disabled={clearMutation.isPending}
+                >
                   Clear report
                 </Button>
               )}
@@ -404,11 +426,16 @@ function SendPage() {
 
           <div className="mt-4">
             <div className="flex justify-between text-xs text-muted-foreground">
-              <span>{totalProcessed} / {totalRecipients} emails processed</span>
+              <span>
+                {totalProcessed} / {totalRecipients} emails processed
+              </span>
               <span>{progressPercent}%</span>
             </div>
             <div className="mt-1.5 h-2 w-full overflow-hidden rounded-full bg-secondary">
-              <div className="h-full bg-primary transition-all duration-300" style={{ width: `${progressPercent}%` }} />
+              <div
+                className="h-full bg-primary transition-all duration-300"
+                style={{ width: `${progressPercent}%` }}
+              />
             </div>
           </div>
 
@@ -596,7 +623,9 @@ function SendPage() {
                 dangerouslySetInnerHTML={{ __html: previewHtml }}
               />
               <div className="mt-3">
-                <span className="text-xs font-semibold text-muted-foreground">Plain-text version:</span>
+                <span className="text-xs font-semibold text-muted-foreground">
+                  Plain-text version:
+                </span>
                 <pre className="mt-1 whitespace-pre-wrap rounded border bg-background p-3 text-xs text-muted-foreground">
                   {previewText}
                 </pre>
@@ -609,7 +638,9 @@ function SendPage() {
       {/* Recipients and pacing controls */}
       <section className="mb-6 rounded-lg border bg-card p-5 shadow-sm">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <h2 className="text-lg font-semibold">Recipients ({recipients.length.toLocaleString()})</h2>
+          <h2 className="text-lg font-semibold">
+            Recipients ({recipients.length.toLocaleString()})
+          </h2>
           <div className="flex flex-wrap items-center gap-2">
             <input
               ref={fileInputRef}
@@ -622,13 +653,23 @@ function SendPage() {
                 e.target.value = "";
               }}
             />
-            <Button size="sm" variant="outline" disabled={isBusy} onClick={() => fileInputRef.current?.click()}>
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={isBusy}
+              onClick={() => fileInputRef.current?.click()}
+            >
               Import file (.csv, .txt)
             </Button>
             <Button size="sm" variant="outline" disabled={isBusy} onClick={addVerifiedEmails}>
               Add verified emails
             </Button>
-            <Button size="sm" variant="ghost" disabled={isBusy || !recipientsText} onClick={() => setRecipientsText("")}>
+            <Button
+              size="sm"
+              variant="ghost"
+              disabled={isBusy || !recipientsText}
+              onClick={() => setRecipientsText("")}
+            >
               Clear
             </Button>
           </div>
@@ -651,7 +692,9 @@ function SendPage() {
               className="h-8 rounded-md border border-input bg-transparent px-2 text-sm"
               value={pauseSeconds}
               disabled={isBusy}
-              onChange={(e) => setPauseSeconds(Number(e.target.value) as (typeof PAUSE_CHOICES)[number])}
+              onChange={(e) =>
+                setPauseSeconds(Number(e.target.value) as (typeof PAUSE_CHOICES)[number])
+              }
             >
               {PAUSE_CHOICES.map((s) => (
                 <option key={s} value={s}>
@@ -691,7 +734,11 @@ function SendPage() {
               placeholder="test-recipient@example.com"
               onChange={(e) => setTestRecipient(e.target.value)}
             />
-            <Button variant="secondary" disabled={isBusy || !testRecipient} onClick={handleTestSend}>
+            <Button
+              variant="secondary"
+              disabled={isBusy || !testRecipient}
+              onClick={handleTestSend}
+            >
               {sendingTest ? "Sending..." : "Send test"}
             </Button>
           </div>
@@ -702,7 +749,9 @@ function SendPage() {
             disabled={isBusy || recipients.length === 0}
             onClick={() => startMutation.mutate()}
           >
-            {isBackgroundBusy ? "Sending..." : `Send to ${recipients.length.toLocaleString()} recipients`}
+            {isBackgroundBusy
+              ? "Sending..."
+              : `Send to ${recipients.length.toLocaleString()} recipients`}
           </Button>
         </div>
       </section>

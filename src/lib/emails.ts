@@ -7,13 +7,40 @@ const STRICT_RE =
   /^[a-z0-9!#$%&'*+/=?^_`{|}~-]+(?:\.[a-z0-9!#$%&'*+/=?^_`{|}~-]+)*@(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,24}$/i;
 
 const FILE_ENDINGS = new Set([
-  "png", "jpg", "jpeg", "gif", "svg", "webp", "avif", "ico", "bmp",
-  "css", "js", "json", "map", "woff", "ttf", "otf", "eot", "mp", "pdf", "html", "php",
+  "png",
+  "jpg",
+  "jpeg",
+  "gif",
+  "svg",
+  "webp",
+  "avif",
+  "ico",
+  "bmp",
+  "css",
+  "js",
+  "json",
+  "map",
+  "woff",
+  "ttf",
+  "otf",
+  "eot",
+  "mp",
+  "pdf",
+  "html",
+  "php",
 ]);
 
 const JUNK_DOMAINS = new Set([
-  "example.com", "example.org", "example.net", "domain.com", "yourdomain.com",
-  "email.com", "sentry.io", "wixpress.com", "sentry.wixpress.com", "sentry-next.wixpress.com",
+  "example.com",
+  "example.org",
+  "example.net",
+  "domain.com",
+  "yourdomain.com",
+  "email.com",
+  "sentry.io",
+  "wixpress.com",
+  "sentry.wixpress.com",
+  "sentry-next.wixpress.com",
 ]);
 
 /**
@@ -117,7 +144,11 @@ export function parseEmailList(text: string): string[] {
 export function emailsFromCsv(text: string): string[] {
   const out = new Set<string>();
   for (const part of text.split(/[\s,;|<>"'()]+/)) {
-    const value = part.trim().toLowerCase().replace(/^mailto:/, "").replace(/\.+$/, "");
+    const value = part
+      .trim()
+      .toLowerCase()
+      .replace(/^mailto:/, "")
+      .replace(/\.+$/, "");
     if (value.includes("@") && isValidEmailSyntax(value)) out.add(value);
   }
   return [...out];

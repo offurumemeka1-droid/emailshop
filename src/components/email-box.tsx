@@ -104,7 +104,10 @@ export function EmailBox({ runs, ownerKey }: { runs: Run[]; ownerKey: string }) 
           <Stat label="Gmail / Outlook left out" value={skipped} />
         </dl>
         {rows.length > 0 && (
-          <dl className="mt-3 grid grid-cols-3 gap-3 border-t border-border pt-3" data-testid="check-counts">
+          <dl
+            className="mt-3 grid grid-cols-3 gap-3 border-t border-border pt-3"
+            data-testid="check-counts"
+          >
             <Stat label="Valid" value={count("valid")} />
             <Stat label="Risky" value={count("risky")} />
             <Stat label="Invalid" value={count("invalid")} />
@@ -120,11 +123,17 @@ export function EmailBox({ runs, ownerKey }: { runs: Run[]; ownerKey: string }) 
                   <div className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-3">
                     <div className="min-w-0">
                       <p className="truncate text-sm font-semibold">
-                        {run.keyword} <span className="font-normal text-muted-foreground">· {run.placeLabel}</span>
+                        {run.keyword}{" "}
+                        <span className="font-normal text-muted-foreground">
+                          · {run.placeLabel}
+                        </span>
                       </p>
                       <p className="text-xs text-muted-foreground">
-                        {run.emailsFound} emails · {run.countriesDone} / {run.countriesTotal} countries
-                        {run.status === "running" && run.pagesLeft > 0 ? ` · ${run.pagesLeft} pages still to read` : ""}
+                        {run.emailsFound} emails · {run.countriesDone} / {run.countriesTotal}{" "}
+                        countries
+                        {run.status === "running" && run.pagesLeft > 0
+                          ? ` · ${run.pagesLeft} pages still to read`
+                          : ""}
                       </p>
                     </div>
                     <div className="flex shrink-0 items-center gap-2">
@@ -134,19 +143,30 @@ export function EmailBox({ runs, ownerKey }: { runs: Run[]; ownerKey: string }) 
                         {status.label}
                       </span>
                       {run.status === "running" ? (
-                        <Button size="sm" variant="outline" disabled={stopRun.isPending} onClick={() => stopRun.mutate(run.id)}>
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          disabled={stopRun.isPending}
+                          onClick={() => stopRun.mutate(run.id)}
+                        >
                           Stop
                         </Button>
                       ) : (
-                        <Button size="sm" variant="ghost" disabled={removeRun.isPending} onClick={() => removeRun.mutate(run.id)}>
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          disabled={removeRun.isPending}
+                          onClick={() => removeRun.mutate(run.id)}
+                        >
                           Remove
                         </Button>
                       )}
                     </div>
                   </div>
-                  {run.note && run.note !== "Search didn't work for some countries, so they were skipped." && (
-                    <p className="mt-1 text-sm font-medium text-destructive">{run.note}</p>
-                  )}
+                  {run.note &&
+                    run.note !== "Search didn't work for some countries, so they were skipped." && (
+                      <p className="mt-1 text-sm font-medium text-destructive">{run.note}</p>
+                    )}
                 </li>
               );
             })}
@@ -160,10 +180,19 @@ export function EmailBox({ runs, ownerKey }: { runs: Run[]; ownerKey: string }) 
         )}
 
         <div className="mt-4 flex flex-wrap gap-2">
-          <Button size="sm" disabled={found === 0 || exportAll.isPending} onClick={() => exportAll.mutate("csv")}>
+          <Button
+            size="sm"
+            disabled={found === 0 || exportAll.isPending}
+            onClick={() => exportAll.mutate("csv")}
+          >
             Download CSV
           </Button>
-          <Button size="sm" variant="outline" disabled={found === 0 || exportAll.isPending} onClick={() => exportAll.mutate("copy")}>
+          <Button
+            size="sm"
+            variant="outline"
+            disabled={found === 0 || exportAll.isPending}
+            onClick={() => exportAll.mutate("copy")}
+          >
             Copy emails
           </Button>
           <Button size="sm" variant="outline" asChild>
@@ -178,11 +207,21 @@ export function EmailBox({ runs, ownerKey }: { runs: Run[]; ownerKey: string }) 
   );
 }
 
-function Stat({ label, value, strong }: { label: string; value: string | number; strong?: boolean }) {
+function Stat({
+  label,
+  value,
+  strong,
+}: {
+  label: string;
+  value: string | number;
+  strong?: boolean;
+}) {
   return (
     <div>
       <dt className="font-mono text-[11px] uppercase text-muted-foreground">{label}</dt>
-      <dd className={`font-display font-bold ${strong ? "text-3xl text-brand" : "text-xl"}`}>{value}</dd>
+      <dd className={`font-display font-bold ${strong ? "text-3xl text-brand" : "text-xl"}`}>
+        {value}
+      </dd>
     </div>
   );
 }

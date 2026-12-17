@@ -120,7 +120,9 @@ function Index() {
   return (
     <main className="mx-auto max-w-5xl px-4 py-10">
       <section className="max-w-3xl">
-        <p className="font-mono text-xs font-semibold uppercase tracking-widest text-brand">Email extractor</p>
+        <p className="font-mono text-xs font-semibold uppercase tracking-widest text-brand">
+          Email extractor
+        </p>
         <h1 className="mt-2 font-display text-4xl leading-[1.05] font-extrabold tracking-tight sm:text-6xl">
           Business emails, by keyword and country.
         </h1>
@@ -167,7 +169,9 @@ function Index() {
                   aria-pressed={perCountry === n}
                   onClick={() => setPerCountry(n)}
                   className={`h-9 min-w-12 px-2 border-2 border-foreground font-mono text-sm font-semibold ${
-                    perCountry === n ? "bg-foreground text-background" : "bg-card hover:bg-secondary"
+                    perCountry === n
+                      ? "bg-foreground text-background"
+                      : "bg-card hover:bg-secondary"
                   }`}
                 >
                   {n}
@@ -197,16 +201,18 @@ function Index() {
         </div>
       </form>
 
-
       <section className="mt-12" aria-labelledby="runs-heading">
         <h2 id="runs-heading" className="font-display text-2xl font-bold">
           Extracted emails
         </h2>
         <p className="mt-1 text-sm text-muted-foreground">
-          Every search adds to this one box. Saved on this device — close the page whenever you like.
+          Every search adds to this one box. Saved on this device — close the page whenever you
+          like.
         </p>
         {runs.isError ? (
-          <p className="mt-4 text-sm text-destructive">Couldn't load your emails. Refresh to try again.</p>
+          <p className="mt-4 text-sm text-destructive">
+            Couldn't load your emails. Refresh to try again.
+          </p>
         ) : !runs.data ? (
           <p className="mt-4 text-sm text-muted-foreground">Loading your emails…</p>
         ) : runs.data.length === 0 ? (

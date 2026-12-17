@@ -77,7 +77,8 @@ async function searchSites(keyword: string, country: string, limit: number) {
     try {
       const url = new URL(link);
       const host = url.hostname.replace(/^www\./, "");
-      if (!/^https?:$/.test(url.protocol) || SKIP_HOSTS.test(host) || hosts.includes(host)) continue;
+      if (!/^https?:$/.test(url.protocol) || SKIP_HOSTS.test(host) || hosts.includes(host))
+        continue;
       url.hash = "";
       urls.push(url.toString());
       hosts.push(host);
@@ -183,7 +184,8 @@ export async function createJob(input: {
   autoVerify: boolean;
 }): Promise<{ ok: true; id: string } | { ok: false; error: string }> {
   const countries = expandPlaces(input.places);
-  if (countries.length === 0) return { ok: false, error: "Pick at least one country or continent." };
+  if (countries.length === 0)
+    return { ok: false, error: "Pick at least one country or continent." };
 
   const { count } = await supabaseAdmin
     .from("extraction_jobs")
@@ -191,7 +193,10 @@ export async function createJob(input: {
     .eq("owner_key", input.ownerKey)
     .eq("status", "running");
   if ((count ?? 0) >= MAX_RUNNING_PER_VISITOR) {
-    return { ok: false, error: "You already have 3 runs going. Wait for one to finish or stop it." };
+    return {
+      ok: false,
+      error: "You already have 3 runs going. Wait for one to finish or stop it.",
+    };
   }
 
   const { data, error } = await supabaseAdmin
@@ -216,7 +221,9 @@ export async function createJob(input: {
 }
 
 export async function listJobs(ownerKey: string) {
-  const { data, error } = await supabaseAdmin.rpc("extraction_job_summaries", { p_owner: ownerKey });
+  const { data, error } = await supabaseAdmin.rpc("extraction_job_summaries", {
+    p_owner: ownerKey,
+  });
   if (error) throw new Error("Couldn't load runs");
   return (data ?? []).map((j) => ({
     id: j.id,

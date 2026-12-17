@@ -1,7 +1,13 @@
 // Minimal SMTP client over plain sockets: implicit TLS (465), STARTTLS (587) or none.
 import net from "node:net";
 import tls from "node:tls";
-import { buildMime, fillPlaceholders, recipientValues, type Letter, type SmtpSettings } from "./mail";
+import {
+  buildMime,
+  fillPlaceholders,
+  recipientValues,
+  type Letter,
+  type SmtpSettings,
+} from "./mail";
 
 const TIMEOUT_MS = 25_000;
 
@@ -72,7 +78,10 @@ export class Connection {
       }
       // "250-..." continues, "250 ..." ends a reply
       if (/^\d{3}(?: |$)/.test(line)) {
-        const reply = { code: Number(line.slice(0, 3)), text: this.lines.map((l) => l.slice(4)).join("\n") };
+        const reply = {
+          code: Number(line.slice(0, 3)),
+          text: this.lines.map((l) => l.slice(4)).join("\n"),
+        };
         this.lines = [];
         const w = this.waiting;
         this.waiting = null;
@@ -107,7 +116,8 @@ export class Connection {
 
   async expect(codes: number[]): Promise<Reply> {
     const reply = await this.read();
-    if (!codes.includes(reply.code)) throw new SmtpError(reply.text || `Server replied ${reply.code}`, reply.code);
+    if (!codes.includes(reply.code))
+      throw new SmtpError(reply.text || `Server replied ${reply.code}`, reply.code);
     return reply;
   }
 
@@ -181,14 +191,19 @@ export function resolveHeloName(fromEmail: string, host: string): string {
 /** Plain words for what went wrong, without raw server output. */
 export function friendlyError(err: unknown): string {
   if (err instanceof SmtpError) {
-    if (err.code === 535 || err.code === 534) return "The mail server rejected the username or password.";
-    if (err.code === 530) return "The mail server needs a username and password, or a secure connection.";
-    if (err.code === 550 || err.code === 551 || err.code === 553) return "The mail server rejected the sender or recipient address.";
-    if (err.code === 452 || err.code === 421) return "The mail server is temporarily unavailable or its sending limit was reached.";
+    if (err.code === 535 || err.code === 534)
+      return "The mail server rejected the username or password.";
+    if (err.code === 530)
+      return "The mail server needs a username and password, or a secure connection.";
+    if (err.code === 550 || err.code === 551 || err.code === 553)
+      return "The mail server rejected the sender or recipient address.";
+    if (err.code === 452 || err.code === 421)
+      return "The mail server is temporarily unavailable or its sending limit was reached.";
     return `The mail server refused the request (SMTP ${err.code}).`;
   }
   const msg = err instanceof Error ? err.message : "";
-  if (/ENOTFOUND|getaddrinfo|EAI_AGAIN/i.test(msg)) return "That mail server address couldn't be found.";
+  if (/ENOTFOUND|getaddrinfo|EAI_AGAIN/i.test(msg))
+    return "That mail server address couldn't be found.";
   if (/ECONNREFUSED/i.test(msg)) return "The mail server refused the connection. Check the port.";
   if (/certificate|ssl|tls|wrong version/i.test(msg))
     return "Secure connection failed. Try the other security option (SSL/TLS on 465, STARTTLS on 587).";
@@ -220,7 +235,11 @@ export async function sendLetters(
       hello = await conn.command(`EHLO ${helloName}`, [250]);
     }
     if (s.username) {
-      const methods = hello.text.match(/^AUTH[= ](.+)$/im)?.[1]?.toUpperCase().split(/\s+/) ?? [];
+      const methods =
+        hello.text
+          .match(/^AUTH[= ](.+)$/im)?.[1]
+          ?.toUpperCase()
+          .split(/\s+/) ?? [];
       if (!methods.includes("PLAIN") && methods.includes("LOGIN")) {
         await conn.command("AUTH LOGIN", [334]);
         await conn.command(b64(s.username), [334]);
@@ -267,7 +286,8 @@ export async function sendLetters(
       results.push({ email: to, ok: false, error: friendlyError(err) });
       if (!(err instanceof SmtpError)) {
         // the connection itself broke: the rest of this group can't go out
-        for (const rest of recipients.slice(i + 1)) results.push({ email: rest, ok: false, error: friendlyError(err) });
+        for (const rest of recipients.slice(i + 1))
+          results.push({ email: rest, ok: false, error: friendlyError(err) });
         break;
       }
     }
@@ -282,4 +302,4 @@ export async function sendLetters(
   }
 
   return { results };
-  }
+}

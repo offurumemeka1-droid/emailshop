@@ -1,7 +1,13 @@
 // Client-safe rules for what a run's download contains and what happens to the run afterwards.
 import { toCsv } from "./emails";
 
-export type RunEmail = { email: string; status: string; reason: string; country: string; source: string };
+export type RunEmail = {
+  email: string;
+  status: string;
+  reason: string;
+  country: string;
+  source: string;
+};
 
 const STATUS_LABELS: Record<string, string> = {
   valid: "Valid",

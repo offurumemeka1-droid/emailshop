@@ -19,9 +19,11 @@ export async function runSenderQueue(options: {
     if (options.stopped()) return "stopped";
     const batch = options.recipients.slice(i, i + SEND_BATCH);
     const result = await options.send(batch);
-    options.record(result.error
-      ? batch.map((email) => ({ email, ok: false, error: result.error ?? "Connection failed." }))
-      : result.results);
+    options.record(
+      result.error
+        ? batch.map((email) => ({ email, ok: false, error: result.error ?? "Connection failed." }))
+        : result.results,
+    );
     if (result.error) return "failed";
   }
   return options.stopped() ? "stopped" : "finished";

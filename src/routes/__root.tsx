@@ -84,9 +84,15 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
       { charSet: "utf-8" },
       { name: "viewport", content: "width=device-width, initial-scale=1" },
       { title: "Email Shop — Email extractor and verifier" },
-      { name: "description", content: "Find business emails by keyword and country, and verify email lists. No sign-up." },
+      {
+        name: "description",
+        content: "Find business emails by keyword and country, and verify email lists. No sign-up.",
+      },
       { property: "og:title", content: "Email Shop — Email extractor and verifier" },
-      { property: "og:description", content: "Find business emails by keyword and country, and verify email lists. No sign-up." },
+      {
+        property: "og:description",
+        content: "Find business emails by keyword and country, and verify email lists. No sign-up.",
+      },
       { property: "og:type", content: "website" },
       { name: "twitter:card", content: "summary" },
     ],

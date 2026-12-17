@@ -43,5 +43,4 @@ type VerifierDatabase = Omit<Database, "public"> & {
 
 // This table is created by the verifier migration but is not in the generated
 // Supabase schema snapshot. Keep its explicit row types isolated here.
-export const verifierSupabaseAdmin =
-  supabaseAdmin as unknown as SupabaseClient<VerifierDatabase>;
+export const verifierSupabaseAdmin = supabaseAdmin as unknown as SupabaseClient<VerifierDatabase>;

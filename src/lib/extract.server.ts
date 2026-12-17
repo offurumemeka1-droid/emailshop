@@ -14,7 +14,10 @@ function isPublicHost(hostname: string): boolean {
   return !/(^|\.)(localhost|local|internal|lan|home|corp)$/.test(host);
 }
 
-async function fetchHtml(start: string, timeoutMs: number): Promise<{ html: string; finalUrl: string } | null> {
+async function fetchHtml(
+  start: string,
+  timeoutMs: number,
+): Promise<{ html: string; finalUrl: string } | null> {
   let current = start;
   const signal = AbortSignal.timeout(timeoutMs);
   for (let hop = 0; hop < 4; hop++) {
@@ -61,7 +64,9 @@ function contactLinks(html: string, base: string): string[] {
   const baseUrl = new URL(base);
   const site = baseUrl.hostname.replace(/^www\./, "");
   const out = new Set<string>();
-  for (const match of html.matchAll(/<a\b[^>]*?href\s*=\s*["']([^"'#]+)["'][^>]*>([\s\S]{0,120}?)<\/a>/gi)) {
+  for (const match of html.matchAll(
+    /<a\b[^>]*?href\s*=\s*["']([^"'#]+)["'][^>]*>([\s\S]{0,120}?)<\/a>/gi,
+  )) {
     const href = match[1] ?? "";
     const label = match[2] ?? "";
     if (/^(mailto|tel|javascript):/i.test(href)) continue;

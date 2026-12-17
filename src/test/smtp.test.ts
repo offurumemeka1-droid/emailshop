@@ -4,7 +4,9 @@ import { Connection, friendlyError, sendLetters, SmtpError } from "@/lib/smtp.se
 import { EMPTY_SMTP } from "@/lib/mail";
 
 const closers: (() => Promise<void>)[] = [];
-afterEach(async () => { await Promise.all(closers.splice(0).map((close) => close())); });
+afterEach(async () => {
+  await Promise.all(closers.splice(0).map((close) => close()));
+});
 
 async function smtpServer(method: "PLAIN" | "LOGIN", challenge = false, rejectAuth = false) {
   const commands: string[] = [];
@@ -25,21 +27,33 @@ async function smtpServer(method: "PLAIN" | "LOGIN", challenge = false, rejectAu
         const line = buffer.slice(0, index);
         buffer = buffer.slice(index + 2);
         if (body) {
-          if (line === ".") { messages.push(body.join("\r\n")); body = null; socket.write("250 accepted\r\n"); }
-          else body.push(line);
+          if (line === ".") {
+            messages.push(body.join("\r\n"));
+            body = null;
+            socket.write("250 accepted\r\n");
+          } else body.push(line);
           continue;
         }
         commands.push(line);
         if (line.startsWith("EHLO")) socket.write(`250-test\r\n250 AUTH ${method}\r\n`);
-        else if (line === "AUTH LOGIN") { authStep = 1; socket.write("334 username\r\n"); }
-        else if (authStep === 1) { authStep = 2; socket.write("334 password\r\n"); }
-        else if (authStep === 2 || authStep === 3) { authStep = 0; socket.write(rejectAuth ? "535 rejected\r\n" : "235 authenticated\r\n"); }
-        else if (line.startsWith("AUTH PLAIN")) {
-          if (challenge) { authStep = 3; socket.write("334 continue\r\n"); }
-          else socket.write(rejectAuth ? "535 rejected\r\n" : "235 authenticated\r\n");
-        }
-        else if (line === "DATA") { body = []; socket.write("354 continue\r\n"); }
-        else if (line === "QUIT") socket.end("221 bye\r\n");
+        else if (line === "AUTH LOGIN") {
+          authStep = 1;
+          socket.write("334 username\r\n");
+        } else if (authStep === 1) {
+          authStep = 2;
+          socket.write("334 password\r\n");
+        } else if (authStep === 2 || authStep === 3) {
+          authStep = 0;
+          socket.write(rejectAuth ? "535 rejected\r\n" : "235 authenticated\r\n");
+        } else if (line.startsWith("AUTH PLAIN")) {
+          if (challenge) {
+            authStep = 3;
+            socket.write("334 continue\r\n");
+          } else socket.write(rejectAuth ? "535 rejected\r\n" : "235 authenticated\r\n");
+        } else if (line === "DATA") {
+          body = [];
+          socket.write("354 continue\r\n");
+        } else if (line === "QUIT") socket.end("221 bye\r\n");
         else socket.write("250 ok\r\n");
       }
     });
@@ -47,7 +61,13 @@ async function smtpServer(method: "PLAIN" | "LOGIN", challenge = false, rejectAu
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   const address = server.address();
   if (!address || typeof address === "string") throw new Error("Missing test server port");
-  closers.push(() => new Promise<void>((resolve) => { for (const socket of sockets) socket.destroy(); server.close(() => resolve()); }));
+  closers.push(
+    () =>
+      new Promise<void>((resolve) => {
+        for (const socket of sockets) socket.destroy();
+        server.close(() => resolve());
+      }),
+  );
   return { port: address.port, commands, messages };
 }
 
@@ -64,8 +84,20 @@ describe("SMTP connection", () => {
   for (const method of ["PLAIN", "LOGIN"] as const) {
     it(`authenticates automatically with ${method} and sends personalized plain text`, async () => {
       const server = await smtpServer(method, method === "PLAIN");
-      const result = await sendLetters({ ...EMPTY_SMTP, host: "127.0.0.1", port: server.port, security: "none", username: "test", password: "test", fromEmail: "hello@acme.io" },
-        { subject: "For [[-Domain-]]", html: "", text: "Dear [[-Email-]]", emailUrl: "" }, ["person@acme.io"], 0);
+      const result = await sendLetters(
+        {
+          ...EMPTY_SMTP,
+          host: "127.0.0.1",
+          port: server.port,
+          security: "none",
+          username: "test",
+          password: "test",
+          fromEmail: "hello@acme.io",
+        },
+        { subject: "For [[-Domain-]]", html: "", text: "Dear [[-Email-]]", emailUrl: "" },
+        ["person@acme.io"],
+        0,
+      );
       expect(result).toEqual({ results: [{ email: "person@acme.io", ok: true }] });
       expect(server.commands.some((c) => c.startsWith(`AUTH ${method}`))).toBe(true);
       expect(server.messages[0]).toContain("Subject: For acme.io");
@@ -75,13 +107,27 @@ describe("SMTP connection", () => {
 
   it("reports authentication rejection without sending a message", async () => {
     const server = await smtpServer("PLAIN", false, true);
-    const result = await sendLetters({ ...EMPTY_SMTP, host: "127.0.0.1", port: server.port, security: "none", username: "test", password: "test", fromEmail: "hello@acme.io" },
-      { subject: "Test", html: "", text: "Test", emailUrl: "" }, ["person@acme.io"], 0);
+    const result = await sendLetters(
+      {
+        ...EMPTY_SMTP,
+        host: "127.0.0.1",
+        port: server.port,
+        security: "none",
+        username: "test",
+        password: "test",
+        fromEmail: "hello@acme.io",
+      },
+      { subject: "Test", html: "", text: "Test", emailUrl: "" },
+      ["person@acme.io"],
+      0,
+    );
     expect(result.error).toBe("The mail server rejected the username or password.");
     expect(server.messages).toHaveLength(0);
   });
 
   it("never exposes raw mail server replies", () => {
-    expect(friendlyError(new SmtpError("Sensitive provider output", 554))).toBe("The mail server refused the request (SMTP 554).");
+    expect(friendlyError(new SmtpError("Sensitive provider output", 554))).toBe(
+      "The mail server refused the request (SMTP 554).",
+    );
   });
 });

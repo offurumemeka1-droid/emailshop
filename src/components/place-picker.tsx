@@ -44,9 +44,7 @@ export function PlacePicker({
       onBlur={(e) => {
         if (!e.currentTarget.contains(e.relatedTarget)) {
           // If the user typed an exact match before leaving the field, commit it
-          const exact = options.find(
-            (o) => o.name.toLowerCase() === query.trim().toLowerCase(),
-          );
+          const exact = options.find((o) => o.name.toLowerCase() === query.trim().toLowerCase());
           if (exact) {
             add(exact.id);
           } else {
@@ -110,7 +108,9 @@ export function PlacePicker({
           className="absolute top-full right-0 left-0 z-20 mt-1 max-h-64 overflow-y-auto border-2 border-foreground bg-popover shadow-hard"
         >
           {options.length === 0 ? (
-            <p className="px-3 py-2 text-sm text-muted-foreground">No country or continent matches.</p>
+            <p className="px-3 py-2 text-sm text-muted-foreground">
+              No country or continent matches.
+            </p>
           ) : (
             options.map((o) => (
               <button

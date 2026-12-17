@@ -62,5 +62,4 @@ type SenderDatabase = Omit<Database, "public"> & {
 // sender_jobs is provisioned in the connected Supabase project, but is not yet
 // included in the generated Database type. Keep this table-specific typing
 // separate rather than editing Lovable's generated types file.
-export const senderSupabaseAdmin =
-  supabaseAdmin as unknown as SupabaseClient<SenderDatabase>;
+export const senderSupabaseAdmin = supabaseAdmin as unknown as SupabaseClient<SenderDatabase>;

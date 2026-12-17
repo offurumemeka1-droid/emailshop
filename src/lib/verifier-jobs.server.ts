@@ -2,8 +2,6 @@ import { verifierSupabaseAdmin as supabaseAdmin, type VerifierJobRow } from "./v
 import { verifyEmailList } from "./verify.server";
 import { syncWorkerSchedule } from "./worker-schedule.server";
 
-
-
 const VERIFY_BATCH = 25;
 const activeJobsInFlight = new Set<string>();
 
@@ -136,7 +134,9 @@ async function processSingleVerifierBatch(): Promise<{ active: boolean; doneBatc
  * When running in the background, it loops through batches of 25 emails
  * while time remains so large lists verify rapidly without stalling.
  */
-export async function runVerifierJobStep(opts?: { budgetMs?: number }): Promise<{ active: boolean; doneBatch: boolean }> {
+export async function runVerifierJobStep(opts?: {
+  budgetMs?: number;
+}): Promise<{ active: boolean; doneBatch: boolean }> {
   const budgetMs = opts?.budgetMs ?? 0;
   const deadline = Date.now() + budgetMs;
 

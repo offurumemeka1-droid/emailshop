@@ -1,5 +1,12 @@
 import { beforeEach, describe, expect, it } from "vitest";
-import { addRecipientsToSender, readDraft, readSmtp, readVerifiedRecipients, writeDraft, writeSmtp } from "@/lib/sender-settings";
+import {
+  addRecipientsToSender,
+  readDraft,
+  readSmtp,
+  readVerifiedRecipients,
+  writeDraft,
+  writeSmtp,
+} from "@/lib/sender-settings";
 import { EMPTY_SMTP } from "@/lib/mail";
 
 beforeEach(() => window.localStorage.clear());
@@ -24,7 +31,13 @@ describe("Sender saved settings", () => {
   });
   it("adds verified recipients without importing the raw verifier list", () => {
     localStorage.setItem("email-shop-verifier-list", "unchecked@acme.io");
-    writeDraft({ subject: "Letter", html: "", text: "Text", recipients: "manual@acme.io", emailUrl: "ID-77" });
+    writeDraft({
+      subject: "Letter",
+      html: "",
+      text: "Text",
+      recipients: "manual@acme.io",
+      emailUrl: "ID-77",
+    });
     addRecipientsToSender(["valid@acme.io", "valid@acme.io"]);
     expect(readVerifiedRecipients()).toEqual(["valid@acme.io"]);
     expect(readDraft()?.recipients).toBe("manual@acme.io\nvalid@acme.io");

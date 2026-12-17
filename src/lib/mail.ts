@@ -181,7 +181,20 @@ export function encodeQuotedPrintable(text: string): string {
 /** Formats dates with numeric timezone offsets per RFC 5322 section 3.3. */
 export function formatRfc5322Date(date: Date): string {
   const days = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
-  const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+  const months = [
+    "Jan",
+    "Feb",
+    "Mar",
+    "Apr",
+    "May",
+    "Jun",
+    "Jul",
+    "Aug",
+    "Sep",
+    "Oct",
+    "Nov",
+    "Dec",
+  ];
 
   const dayName = days[date.getUTCDay()] ?? "Sun";
   const day = String(date.getUTCDate()).padStart(2, "0");

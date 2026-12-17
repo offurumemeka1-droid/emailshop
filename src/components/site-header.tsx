@@ -15,7 +15,12 @@ export function SiteHeader() {
           <span className="font-display text-xl font-extrabold tracking-tight">Email Shop</span>
         </Link>
         <nav className="flex items-center gap-1" aria-label="Tools">
-          <Link to="/" className={linkClass} activeProps={{ className: activeClass }} activeOptions={{ exact: true }}>
+          <Link
+            to="/"
+            className={linkClass}
+            activeProps={{ className: activeClass }}
+            activeOptions={{ exact: true }}
+          >
             Extractor
           </Link>
           <Link to="/verify" className={linkClass} activeProps={{ className: activeClass }}>

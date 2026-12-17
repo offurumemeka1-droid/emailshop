@@ -8,7 +8,13 @@ const SMTP_KEY = "email-shop-smtp";
 const DRAFT_KEY = "email-shop-letter";
 const VERIFIED_KEY = "email-shop-sender-verified";
 
-export type Draft = { subject: string; html: string; recipients: string; emailUrl?: string; text?: string };
+export type Draft = {
+  subject: string;
+  html: string;
+  recipients: string;
+  emailUrl?: string;
+  text?: string;
+};
 
 const savedSmtpSchema = smtpSchema.extend({
   host: z.string().max(253),
@@ -17,15 +23,22 @@ const savedSmtpSchema = smtpSchema.extend({
   replyTo: z.string().max(320),
 });
 const draftSchema = z.object({
-  subject: z.string(), html: z.string(), recipients: z.string(),
-  emailUrl: z.string().optional(), text: z.string().optional(),
+  subject: z.string(),
+  html: z.string(),
+  recipients: z.string(),
+  emailUrl: z.string().optional(),
+  text: z.string().optional(),
 });
 
 export function readSmtp(): SmtpSettings | null {
   try {
     const raw = window.localStorage.getItem(SMTP_KEY);
     if (!raw) return null;
-    const result = savedSmtpSchema.safeParse({ ...EMPTY_SMTP, ...JSON.parse(raw), authMethod: "plain" });
+    const result = savedSmtpSchema.safeParse({
+      ...EMPTY_SMTP,
+      ...JSON.parse(raw),
+      authMethod: "plain",
+    });
     return result.success ? result.data : null;
   } catch {
     return null;
@@ -67,14 +80,20 @@ export function addRecipientsToSender(emails: string[]): void {
   const valid = emails.filter(isValidEmailSyntax);
   try {
     const merged = addToListText(readVerifiedRecipients().join("\n"), valid);
-    window.localStorage.setItem(VERIFIED_KEY, parseEmailList(merged).slice(0, SENDER_LIMIT).join("\n"));
+    window.localStorage.setItem(
+      VERIFIED_KEY,
+      parseEmailList(merged).slice(0, SENDER_LIMIT).join("\n"),
+    );
   } catch {
     // The draft can still receive the list when separate storage is unavailable.
   }
   const current = readDraft();
   const existing = current?.recipients ?? "";
   const updated = addToListText(existing, valid);
-  const capped = parseEmailList(updated).filter(isValidEmailSyntax).slice(0, SENDER_LIMIT).join("\n");
+  const capped = parseEmailList(updated)
+    .filter(isValidEmailSyntax)
+    .slice(0, SENDER_LIMIT)
+    .join("\n");
   writeDraft({
     subject: current?.subject ?? "",
     html: current?.html ?? "",
@@ -87,7 +106,9 @@ export function addRecipientsToSender(emails: string[]): void {
 /** Only addresses passed from completed Valid verification results, never the raw verifier input. */
 export function readVerifiedRecipients(): string[] {
   try {
-    return parseEmailList(window.localStorage.getItem(VERIFIED_KEY) ?? "").filter(isValidEmailSyntax).slice(0, SENDER_LIMIT);
+    return parseEmailList(window.localStorage.getItem(VERIFIED_KEY) ?? "")
+      .filter(isValidEmailSyntax)
+      .slice(0, SENDER_LIMIT);
   } catch {
     return [];
   }

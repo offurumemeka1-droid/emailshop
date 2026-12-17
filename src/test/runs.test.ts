@@ -1,6 +1,11 @@
 import { describe, expect, it } from "vitest";
 
-import { mergeRunEmails, removesRunAfterDownload, runCsv, runsRemovedAfterDownload } from "@/lib/runs";
+import {
+  mergeRunEmails,
+  removesRunAfterDownload,
+  runCsv,
+  runsRemovedAfterDownload,
+} from "@/lib/runs";
 import { addToListText, emailsToCheck, VERIFIER_LIMIT } from "@/lib/verifier-list";
 
 describe("download rule: a completed run is removed after download", () => {
@@ -14,8 +19,20 @@ describe("download rule: a completed run is removed after download", () => {
 describe("download rule: every email carries its verification result", () => {
   it("labels each row Valid, Risky or Invalid with the reason", () => {
     const csv = runCsv([
-      { email: "a@acme.io", status: "valid", reason: "Domain accepts email", country: "Kenya", source: "https://acme.io" },
-      { email: "b@nope.zz", status: "invalid", reason: "Domain doesn't exist", country: "Kenya", source: "https://x.io" },
+      {
+        email: "a@acme.io",
+        status: "valid",
+        reason: "Domain accepts email",
+        country: "Kenya",
+        source: "https://acme.io",
+      },
+      {
+        email: "b@nope.zz",
+        status: "invalid",
+        reason: "Domain doesn't exist",
+        country: "Kenya",
+        source: "https://x.io",
+      },
     ]);
 
     expect(csv.split("\n")).toEqual([
@@ -27,10 +44,20 @@ describe("download rule: every email carries its verification result", () => {
 });
 
 describe("one box: emails from every search share one list", () => {
-  const row = (email: string, country: string) => ({ email, status: "valid", reason: "", country, source: "" });
+  const row = (email: string, country: string) => ({
+    email,
+    status: "valid",
+    reason: "",
+    country,
+    source: "",
+  });
 
   it("shows an address once even when two searches found it", () => {
-    const merged = mergeRunEmails([row("a@acme.io", "Kenya"), row("b@acme.io", "Kenya"), row("A@acme.io", "Ghana")]);
+    const merged = mergeRunEmails([
+      row("a@acme.io", "Kenya"),
+      row("b@acme.io", "Kenya"),
+      row("A@acme.io", "Ghana"),
+    ]);
     expect(merged.map((r) => r.email)).toEqual(["a@acme.io", "b@acme.io"]);
   });
 

@@ -11,9 +11,11 @@ const CPANEL_MX = ["cpanel", "web-hosting.com"];
 function isCpanelMx(host: string, domain: string): boolean {
   // cPanel commonly uses mail.<domain>; server names may also explicitly contain cPanel.
   // This is a best-effort DNS heuristic, not definitive proof of the hosting control panel.
-  return host === `mail.${domain}` ||
+  return (
+    host === `mail.${domain}` ||
     host.includes("cpanel") ||
-    CPANEL_MX.some((suffix) => host === suffix || host.endsWith(`.${suffix}`));
+    CPANEL_MX.some((suffix) => host === suffix || host.endsWith(`.${suffix}`))
+  );
 }
 
 function emailDomain(email: string): string {
@@ -37,11 +39,19 @@ function providerOf(email: string): Exclude<ProviderFilter, "all" | "unknown"> {
 }
 
 function normalizeMx(value: string): string {
-  return value.trim().toLowerCase().replace(/^\d+\s+/, "").replace(/\.$/, "");
+  return value
+    .trim()
+    .toLowerCase()
+    .replace(/^\d+\s+/, "")
+    .replace(/\.$/, "");
 }
 
 function classifyMx(mxHosts: string[], domain: string): DnsProvider {
-  if (mxHosts.some((host) => MICROSOFT_MX.some((suffix) => host === suffix || host.endsWith(`.${suffix}`)))) {
+  if (
+    mxHosts.some((host) =>
+      MICROSOFT_MX.some((suffix) => host === suffix || host.endsWith(`.${suffix}`)),
+    )
+  ) {
     return "microsoft365";
   }
   if (mxHosts.some((host) => isCpanelMx(host, domain))) {
@@ -99,7 +109,8 @@ export function ContactListFilter() {
         const knownProvider = providerOf(email);
         const dnsProvider = dnsResults[emailDomain(email)]?.provider;
         if (filter === "unknown") return dnsProvider === "unknown";
-        if (filter === "microsoft365") return knownProvider === "microsoft365" || dnsProvider === "microsoft365";
+        if (filter === "microsoft365")
+          return knownProvider === "microsoft365" || dnsProvider === "microsoft365";
         if (filter === "cpanel") return dnsProvider === "cpanel";
         return knownProvider === "business" && (!dnsProvider || dnsProvider === "business");
       }),
@@ -130,7 +141,10 @@ export function ContactListFilter() {
           try {
             return [domain, await lookupMx(domain)] as const;
           } catch {
-            return [domain, { provider: "unknown", mx: [], checkedAt: Date.now() } as DnsResult] as const;
+            return [
+              domain,
+              { provider: "unknown", mx: [], checkedAt: Date.now() } as DnsResult,
+            ] as const;
           }
         }),
       );
@@ -143,7 +157,9 @@ export function ContactListFilter() {
 
     setDnsResults((current) => ({ ...current, ...nextResults }));
     if (Object.values(nextResults).some((result) => result.provider === "unknown")) {
-      setDnsError("Some domains returned no MX record or could not be checked. They remain unclassified.");
+      setDnsError(
+        "Some domains returned no MX record or could not be checked. They remain unclassified.",
+      );
     }
     setIsClassifying(false);
   };
@@ -155,7 +171,9 @@ export function ContactListFilter() {
   };
 
   const downloadCsv = () => {
-    const csv = ["email", ...filteredEmails].map((value) => `"${value.replace(/"/g, '""')}"`).join("\n");
+    const csv = ["email", ...filteredEmails]
+      .map((value) => `"${value.replace(/"/g, '""')}"`)
+      .join("\n");
     const url = URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8" }));
     const link = document.createElement("a");
     link.href = url;
@@ -167,14 +185,21 @@ export function ContactListFilter() {
   const checkedCount = domainsToCheck.filter((domain) => dnsResults[domain]).length;
 
   return (
-    <section className="mt-10 border-2 border-foreground bg-card p-4 shadow-hard sm:p-6" aria-labelledby="contact-filter-heading">
+    <section
+      className="mt-10 border-2 border-foreground bg-card p-4 shadow-hard sm:p-6"
+      aria-labelledby="contact-filter-heading"
+    >
       <div className="max-w-3xl">
-        <p className="font-mono text-xs font-semibold uppercase tracking-widest text-brand">Existing contacts</p>
+        <p className="font-mono text-xs font-semibold uppercase tracking-widest text-brand">
+          Existing contacts
+        </p>
         <h2 id="contact-filter-heading" className="mt-2 font-display text-2xl font-bold">
           Filter an authorized contact list
         </h2>
         <p className="mt-2 text-sm text-muted-foreground">
-          Paste contacts you already have permission to use, or import a CSV/TXT file. This tool classifies only the supplied list; it does not search websites for provider-specific addresses.
+          Paste contacts you already have permission to use, or import a CSV/TXT file. This tool
+          classifies only the supplied list; it does not search websites for provider-specific
+          addresses.
         </p>
       </div>
 
@@ -224,7 +249,8 @@ export function ContactListFilter() {
           </div>
           <div className="flex flex-wrap items-center justify-between gap-3">
             <p className="text-sm text-muted-foreground" aria-live="polite">
-              Showing <strong>{filteredEmails.length}</strong> of {importedEmails.length} recognized addresses
+              Showing <strong>{filteredEmails.length}</strong> of {importedEmails.length} recognized
+              addresses
             </p>
             <button
               type="button"
@@ -245,24 +271,38 @@ export function ContactListFilter() {
           disabled={isClassifying || domainsToCheck.length === 0}
           className="h-10 border-2 border-foreground bg-secondary px-4 text-sm font-semibold disabled:cursor-not-allowed disabled:opacity-50"
         >
-          {isClassifying ? `Checking MX records… ${dnsProgress.done}/${dnsProgress.total}` : "Classify domains using DNS"}
+          {isClassifying
+            ? `Checking MX records… ${dnsProgress.done}/${dnsProgress.total}`
+            : "Classify domains using DNS"}
         </button>
         <p className="text-xs text-muted-foreground" aria-live="polite">
           {checkedCount} of {domainsToCheck.length} domains checked
         </p>
       </div>
       <p className="mt-2 text-xs text-muted-foreground">
-        Uses public DNS MX records to estimate the mail provider. cPanel Webmail is identified using common cPanel/shared-hosting MX patterns such as mail.domain.com or hostnames containing “cpanel”; this is a best-effort estimate because MX records alone cannot prove that a server runs cPanel. Microsoft 365 is identified by MX hosts ending in mail.protection.outlook.com. DNS does not confirm that an individual mailbox exists.
+        Uses public DNS MX records to estimate the mail provider. cPanel Webmail is identified using
+        common cPanel/shared-hosting MX patterns such as mail.domain.com or hostnames containing
+        “cpanel”; this is a best-effort estimate because MX records alone cannot prove that a server
+        runs cPanel. Microsoft 365 is identified by MX hosts ending in mail.protection.outlook.com.
+        DNS does not confirm that an individual mailbox exists.
       </p>
-      {dnsError && <p className="mt-2 text-xs text-amber-700" role="status">{dnsError}</p>}
+      {dnsError && (
+        <p className="mt-2 text-xs text-amber-700" role="status">
+          {dnsError}
+        </p>
+      )}
 
       {filteredEmails.length > 0 && (
         <div className="mt-4 max-h-56 overflow-auto border border-border bg-background p-3">
           <ul className="space-y-1 font-mono text-xs">
-            {filteredEmails.slice(0, 100).map((email) => <li key={email}>{email}</li>)}
+            {filteredEmails.slice(0, 100).map((email) => (
+              <li key={email}>{email}</li>
+            ))}
           </ul>
           {filteredEmails.length > 100 && (
-            <p className="mt-2 text-xs text-muted-foreground">Preview limited to 100 addresses. Export includes all {filteredEmails.length}.</p>
+            <p className="mt-2 text-xs text-muted-foreground">
+              Preview limited to 100 addresses. Export includes all {filteredEmails.length}.
+            </p>
           )}
         </div>
       )}

@@ -1,16 +1,49 @@
 import { isBlockedProvider, isValidEmailSyntax, type VerifyResult } from "./emails";
 
 const DISPOSABLE = new Set([
-  "mailinator.com", "guerrillamail.com", "10minutemail.com", "tempmail.com", "temp-mail.org",
-  "yopmail.com", "trashmail.com", "sharklasers.com", "getnada.com", "throwawaymail.com",
-  "dispostable.com", "maildrop.cc", "fakeinbox.com", "mailnesia.com", "tempr.email",
-  "discard.email", "mohmal.com", "emailondeck.com", "mintemail.com", "moakt.com",
+  "mailinator.com",
+  "guerrillamail.com",
+  "10minutemail.com",
+  "tempmail.com",
+  "temp-mail.org",
+  "yopmail.com",
+  "trashmail.com",
+  "sharklasers.com",
+  "getnada.com",
+  "throwawaymail.com",
+  "dispostable.com",
+  "maildrop.cc",
+  "fakeinbox.com",
+  "mailnesia.com",
+  "tempr.email",
+  "discard.email",
+  "mohmal.com",
+  "emailondeck.com",
+  "mintemail.com",
+  "moakt.com",
 ]);
 
 const SHARED = new Set([
-  "info", "admin", "support", "sales", "contact", "hello", "office", "noreply", "no-reply",
-  "postmaster", "webmaster", "billing", "help", "team", "hr", "jobs", "careers", "marketing",
-  "press", "abuse",
+  "info",
+  "admin",
+  "support",
+  "sales",
+  "contact",
+  "hello",
+  "office",
+  "noreply",
+  "no-reply",
+  "postmaster",
+  "webmaster",
+  "billing",
+  "help",
+  "team",
+  "hr",
+  "jobs",
+  "careers",
+  "marketing",
+  "press",
+  "abuse",
 ]);
 
 type DomainState = "mail" | "site-only" | "no-mail" | "missing" | "error" | "blocked-provider";
@@ -148,7 +181,9 @@ export async function verifyEmailList(emails: string[], timeoutMs = 6000): Promi
         return {
           email,
           status: "valid",
-          reason: SHARED.has(local) ? "Domain accepts email · shared inbox" : "Domain accepts email",
+          reason: SHARED.has(local)
+            ? "Domain accepts email · shared inbox"
+            : "Domain accepts email",
         };
     }
   });

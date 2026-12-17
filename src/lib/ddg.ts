@@ -9,7 +9,10 @@ export type DuckDuckGoPage = {
 };
 
 const decodeEntities = (s: string) =>
-  s.replace(/&amp;/g, "&").replace(/&quot;/g, '"').replace(/&#x27;|&#39;/g, "'");
+  s
+    .replace(/&amp;/g, "&")
+    .replace(/&quot;/g, '"')
+    .replace(/&#x27;|&#39;/g, "'");
 
 export function parseDuckDuckGoPage(html: string): DuckDuckGoPage {
   const urls: string[] = [];

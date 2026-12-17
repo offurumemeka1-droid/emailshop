@@ -33,7 +33,7 @@ interface BraveSearchResponse {
 export async function searchBrave(
   keyword: string,
   countryCode: string,
-  limit: number
+  limit: number,
 ): Promise<string[]> {
   const apiKey = process.env["BRAVE_SEARCH_API_KEY"];
   if (!apiKey) {
@@ -70,7 +70,9 @@ export async function searchBrave(
     });
 
     if (res.status === 401 || res.status === 403) {
-      throw new Error(`Brave Search authentication failed [${res.status}]. Please check your BRAVE_SEARCH_API_KEY.`);
+      throw new Error(
+        `Brave Search authentication failed [${res.status}]. Please check your BRAVE_SEARCH_API_KEY.`,
+      );
     }
 
     if (res.status === 429) {

@@ -1,6 +1,14 @@
 import { describe, expect, it } from "vitest";
 
-import { buildMime, fillPlaceholders, htmlToText, letterSchema, recipientValues, smtpSchema, EMPTY_SMTP } from "@/lib/mail";
+import {
+  buildMime,
+  fillPlaceholders,
+  htmlToText,
+  letterSchema,
+  recipientValues,
+  smtpSchema,
+  EMPTY_SMTP,
+} from "@/lib/mail";
 
 const decodeQuotedPrintable = (input: string) => {
   const normalized = input.replace(/\r\n/g, "\n").replace(/=\n/g, "").replace(/\n$/, "");
@@ -57,10 +65,18 @@ describe("sender: plain text letter", () => {
   };
 
   it("uses the written plain text instead of a copy of the HTML", () => {
-    const mime = buildMime({ ...base, html: "<p>Hi <b>Acme</b></p>", text: "Hello Acme,\nplain version" });
+    const mime = buildMime({
+      ...base,
+      html: "<p>Hi <b>Acme</b></p>",
+      text: "Hello Acme,\nplain version",
+    });
     const parts = mime.split("--b1");
-    expect(decodeQuotedPrintable(parts.find((p) => p.includes("text/plain"))!.split("\r\n\r\n")[1]!)).toBe("Hello Acme,\nplain version");
-    expect(decodeQuotedPrintable(parts.find((p) => p.includes("text/html"))!.split("\r\n\r\n")[1]!)).toBe("<p>Hi <b>Acme</b></p>");
+    expect(
+      decodeQuotedPrintable(parts.find((p) => p.includes("text/plain"))!.split("\r\n\r\n")[1]!),
+    ).toBe("Hello Acme,\nplain version");
+    expect(
+      decodeQuotedPrintable(parts.find((p) => p.includes("text/html"))!.split("\r\n\r\n")[1]!),
+    ).toBe("<p>Hi <b>Acme</b></p>");
   });
 
   it("sends plain text only when there is no HTML letter", () => {
@@ -73,7 +89,9 @@ describe("sender: plain text letter", () => {
 
   it("needs an HTML letter or a plain text letter", () => {
     expect(letterSchema.safeParse({ subject: "Hi", html: "", text: "" }).success).toBe(false);
-    expect(letterSchema.safeParse({ subject: "Hi", html: "", text: "Just text" }).success).toBe(true);
+    expect(letterSchema.safeParse({ subject: "Hi", html: "", text: "Just text" }).success).toBe(
+      true,
+    );
     expect(letterSchema.safeParse({ subject: "Hi", html: "<p>x</p>" }).success).toBe(true);
   });
 });
@@ -81,9 +99,9 @@ describe("sender: plain text letter", () => {
 describe("sender: personalisation", () => {
   it("fills company, domain and email per recipient, escaping in HTML", () => {
     const values = recipientValues("sales@acme.io");
-    expect(fillPlaceholders("Hi {{company}} at {{ domain }} ({{email}}) {{other}}", values, false)).toBe(
-      "Hi Acme at acme.io (sales@acme.io) {{other}}",
-    );
+    expect(
+      fillPlaceholders("Hi {{company}} at {{ domain }} ({{email}}) {{other}}", values, false),
+    ).toBe("Hi Acme at acme.io (sales@acme.io) {{other}}");
     expect(fillPlaceholders("{{x}}", { x: "<b>" }, true)).toBe("&lt;b&gt;");
   });
 
@@ -95,7 +113,9 @@ describe("sender: personalisation", () => {
     expect(fillPlaceholders('<a href="[[-Email-URL-]]">Open</a>', values, true)).toBe(
       '<a href="https://app.io/open?u=john@example.com">Open</a>',
     );
-    expect(fillPlaceholders("[[-email-url-]]", recipientValues("john@example.com", "ID-77"), false)).toBe("ID-77");
+    expect(
+      fillPlaceholders("[[-email-url-]]", recipientValues("john@example.com", "ID-77"), false),
+    ).toBe("ID-77");
   });
 
   it("keeps link addresses in the plain-text copy", () => {
@@ -105,7 +125,12 @@ describe("sender: personalisation", () => {
 
 describe("sender: settings can't inject extra mail headers", () => {
   it("rejects line breaks in the sender name", () => {
-    const bad = { ...EMPTY_SMTP, host: "smtp.x.io", fromEmail: "a@x.io", fromName: "A\r\nBcc: v@y.io" };
+    const bad = {
+      ...EMPTY_SMTP,
+      host: "smtp.x.io",
+      fromEmail: "a@x.io",
+      fromName: "A\r\nBcc: v@y.io",
+    };
     expect(smtpSchema.safeParse(bad).success).toBe(false);
     expect(smtpSchema.safeParse({ ...bad, fromName: "A" }).success).toBe(true);
   });

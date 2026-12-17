@@ -55,6 +55,11 @@ const SHOWN_ROWS = 1000;
 
 
 type MailHostCategory = "cpanel" | "microsoft365" | "other" | "unknown";
+type ContactFilter = "all" | "webmail" | "microsoft365" | "other";
+
+const WEBMAIL_DOMAINS = new Set(["gmail.com","googlemail.com","yahoo.com","yahoo.co.uk","yahoo.ca","yahoo.com.au","outlook.com","hotmail.com","hotmail.co.uk","live.com","msn.com","icloud.com","me.com","mac.com","aol.com","proton.me","protonmail.com","gmx.com","gmx.net","mail.com","zoho.com","yandex.com","yandex.ru","fastmail.com","tutanota.com","tuta.com","hey.com","inbox.com","163.com","126.com","qq.com","naver.com","daum.net","rediffmail.com","web.de","freenet.de","libero.it","virgilio.it"]);
+
+function isWebmailAddress(email: string): boolean { return WEBMAIL_DOMAINS.has(getEmailDomain(email)); }
 type MailHostResult = { category: MailHostCategory; mx: string[] };
 
 function getEmailDomain(email: string): string {
@@ -90,14 +95,6 @@ async function lookupMailHost(domain: string): Promise<MailHostResult> {
   }
 }
 
-function mailHostLabel(category?: MailHostCategory): string {
-  if (category === "cpanel") return "Likely cPanel / hosting";
-  if (category === "microsoft365") return "Microsoft 365";
-  if (category === "other") return "Other mail provider";
-  if (category === "unknown") return "Unknown / no MX";
-  return "Not classified";
-}
-
 const STATUS: Record<VerifyStatus, { label: string; className: string }> = {
   valid: { label: "Valid", className: "bg-success text-background" },
   risky: { label: "Risky", className: "bg-warning text-background" },
@@ -114,6 +111,7 @@ function Verify() {
   const [isClassifyingHosts, setIsClassifyingHosts] = useState(false);
   const [hostProgress, setHostProgress] = useState({ done: 0, total: 0 });
   const [hostLookupMessage, setHostLookupMessage] = useState("");
+  const [contactFilter, setContactFilter] = useState<ContactFilter>("all");
   const fileRef = useRef<HTMLInputElement>(null);
 
   const fetchExtracted = useServerFn(getAllExtractedEmails);
@@ -233,17 +231,16 @@ function Verify() {
     }
   };
 
-  const hostCounts = useMemo(() => {
-    const counts = { cpanel: 0, microsoft365: 0, other: 0, unknown: 0, unchecked: 0 };
-    for (const domain of uniqueDomains) {
-      const result = mailHostResults[domain];
-      if (!result) counts.unchecked += 1;
-      else counts[result.category] += 1;
-    }
-    return counts;
-  }, [mailHostResults, uniqueDomains]);
-
   const hostCategoryFor = (email: string) => mailHostResults[getEmailDomain(email)]?.category;
+
+  const filteredContacts = useMemo(() => list.filter((email) => {
+    if (contactFilter === "all") return true;
+    if (contactFilter === "webmail") return isWebmailAddress(email);
+    if (isWebmailAddress(email)) return false;
+    const category = hostCategoryFor(email);
+    if (contactFilter === "microsoft365") return category === "microsoft365";
+    return category !== "microsoft365";
+  }), [list, contactFilter, mailHostResults]);
 
   const importFile = async (file: File) => {
     if (file.size > MAX_IMPORT_BYTES) {
@@ -345,8 +342,8 @@ function Verify() {
 
   const downloadCsv = () => {
     if (results.length === 0) return;
-    const header = ["Email", "Status", "Reason", "Mail host"];
-    const rows = results.map((r) => [r.email, r.status, r.reason || "", mailHostLabel(hostCategoryFor(r.email))]);
+    const header = ["Email", "Status", "Reason"];
+    const rows = results.map((r) => [r.email, r.status, r.reason || ""]);
     const csv = toCsv([header, ...rows]);
     downloadText(`email-verification-${new Date().toISOString().slice(0, 10)}.csv`, csv);
   };
@@ -356,8 +353,8 @@ function Verify() {
       toast.info("No valid emails found to download.");
       return;
     }
-    const header = ["Email", "Status", "Reason", "Mail host"];
-    const rows = validResults.map((r) => [r.email, r.status, r.reason || "", mailHostLabel(hostCategoryFor(r.email))]);
+    const header = ["Email", "Status", "Reason"];
+    const rows = validResults.map((r) => [r.email, r.status, r.reason || ""]);
     const csv = toCsv([header, ...rows]);
     downloadText(`valid-emails-${new Date().toISOString().slice(0, 10)}.csv`, csv);
   };
@@ -497,23 +494,25 @@ function Verify() {
         </div>
 
         <div className="mt-4 rounded-xl border border-border/70 bg-muted/20 p-4">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div>
-              <p className="text-sm font-semibold">Domain mail-host classification</p>
-              <p className="mt-1 text-xs text-muted-foreground">Classifies domains already in this verifier list using public DNS MX records. It does not change valid, risky, or invalid verification results.</p>
+          <div className="flex flex-wrap items-end justify-between gap-3">
+            <div className="min-w-0 flex-1">
+              <label htmlFor="verifier-show-contacts" className="mb-1.5 block text-sm font-semibold">Show contacts</label>
+              <select id="verifier-show-contacts" value={contactFilter} onChange={(e) => setContactFilter(e.target.value as ContactFilter)} className="h-11 w-full rounded-lg border border-input bg-background px-3 text-sm">
+                <option value="all">All email addresses</option>
+                <option value="webmail">Webmail addresses</option>
+                <option value="microsoft365">Microsoft 365 addresses</option>
+                <option value="other">Other domain email</option>
+              </select>
             </div>
-            <Button type="button" variant="outline" disabled={isRunning || isClassifyingHosts || uniqueDomains.length === 0} onClick={() => void classifyInputDomains()}>
-              {isClassifyingHosts ? `Checking MX records… ${hostProgress.done}/${hostProgress.total}` : "Classify mail hosts"}
-            </Button>
+            <Button type="button" variant="outline" disabled={isClassifyingHosts || uniqueDomains.length === 0} onClick={() => void classifyInputDomains()}>{isClassifyingHosts ? `Classifying… ${hostProgress.done}/${hostProgress.total}` : "Classify domains"}</Button>
           </div>
-          <div className="mt-3 grid grid-cols-2 gap-2 text-xs sm:grid-cols-4">
-            <div className="rounded-lg bg-background p-2"><span className="text-muted-foreground">Likely cPanel / hosting</span><p className="font-mono text-lg font-bold">{hostCounts.cpanel}</p></div>
-            <div className="rounded-lg bg-background p-2"><span className="text-muted-foreground">Microsoft 365</span><p className="font-mono text-lg font-bold">{hostCounts.microsoft365}</p></div>
-            <div className="rounded-lg bg-background p-2"><span className="text-muted-foreground">Other mail provider</span><p className="font-mono text-lg font-bold">{hostCounts.other}</p></div>
-            <div className="rounded-lg bg-background p-2"><span className="text-muted-foreground">Unknown / unchecked</span><p className="font-mono text-lg font-bold">{hostCounts.unknown + hostCounts.unchecked}</p></div>
+          <div className="mt-3 flex flex-wrap items-center justify-between gap-3">
+            <p className="text-sm text-muted-foreground" aria-live="polite">Showing <strong>{filteredContacts.length.toLocaleString("en-US")}</strong> of {list.length.toLocaleString("en-US")} contacts</p>
+            <Button type="button" variant="outline" disabled={filteredContacts.length === 0} onClick={() => { const csv = toCsv([["Email"], ...filteredContacts.map((email) => [email])]); downloadText(`verifier-contacts-${contactFilter}.csv`, csv); }}>Export filtered CSV</Button>
           </div>
           {hostLookupMessage && <p className="mt-2 text-xs text-muted-foreground" role="status">{hostLookupMessage}</p>}
-          <p className="mt-2 text-xs text-muted-foreground">cPanel is marked only when MX hostnames show an explicit cPanel/hosting signal. A generic mail.domain hostname cannot confirm cPanel. MX records do not prove mailbox existence or the webmail software in use.</p>
+          <p className="mt-2 text-xs text-muted-foreground">Webmail is identified from common public email domains. Microsoft 365 custom domains are identified from their MX records; other custom domains are grouped under Other domain email. Run domain classification to update provider results. This does not change verification status.</p>
+          {filteredContacts.length > 0 && <div className="mt-4 max-h-56 overflow-auto rounded-lg border border-border bg-background p-3"><ul className="space-y-1 font-mono text-xs">{filteredContacts.slice(0, 100).map((email) => <li key={email}>{email}</li>)}</ul>{filteredContacts.length > 100 && <p className="mt-2 text-xs text-muted-foreground">Preview limited to 100 addresses. Export includes all {filteredContacts.length.toLocaleString("en-US")}.</p>}</div>}
         </div>
 
         <textarea
@@ -590,7 +589,6 @@ function Verify() {
                 <tr>
                   <th className="px-4 py-2">Email</th>
                   <th className="px-4 py-2">Status</th>
-                  <th className="px-4 py-2">Mail host</th>
                   <th className="px-4 py-2">Reason</th>
                 </tr>
               </thead>
@@ -603,7 +601,6 @@ function Verify() {
                         {STATUS[r.status].label}
                       </span>
                     </td>
-                    <td className="px-4 py-2 text-muted-foreground">{mailHostLabel(hostCategoryFor(r.email))}</td>
                     <td className="px-4 py-2 text-muted-foreground">{r.reason}</td>
                   </tr>
                 ))}

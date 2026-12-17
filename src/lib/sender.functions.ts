@@ -56,7 +56,7 @@ export const startSenderJob = createServerFn({
 })
   .inputValidator((d) => startJobInput.parse(d))
   .handler(async ({ data }) => {
-    // Normalize and deduplicate addresses
+    // Normalize and remove duplicate addresses
     const recipients = [
       ...new Set(
         data.recipients.map((email) => email.trim().toLowerCase()).filter(Boolean),
@@ -133,7 +133,7 @@ export const startSenderJob = createServerFn({
     // Immediately wake the background cron schedule
     await ensureWorkerActive();
 
-    // Start the first micro-chunk
+    // Start initial micro-chunk processing
     void runSenderJobStep({ budgetMs: 15000 }).catch((err) => {
       console.error("Initial sender execution error:", err);
     });
@@ -227,3 +227,8 @@ export const clearSenderJob = createServerFn({
     await syncWorkerSchedule();
     return { ok: true };
   });
+
+// Compatibility aliases for send.tsx
+export const getActiveSenderJob = getSenderJob;
+export const nudgeSenderProcessor = nudgeSenderJob;
+export const sendLetterBatch = sendBatch;

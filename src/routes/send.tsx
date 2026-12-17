@@ -24,6 +24,7 @@ import {
 import {
   clearSenderJob,
   getActiveSenderJob,
+  nudgeSenderProcessor,
   sendLetterBatch,
   startSenderJob,
   stopSenderJob,
@@ -87,6 +88,7 @@ function SendPage() {
   const startJob = useServerFn(startSenderJob);
   const stopJob = useServerFn(stopSenderJob);
   const clearJob = useServerFn(clearSenderJob);
+  const nudge = useServerFn(nudgeSenderProcessor);
   const getActiveJob = useServerFn(getActiveSenderJob);
 
   // Poll background job
@@ -103,8 +105,32 @@ function SendPage() {
   const isBackgroundBusy = activeJob?.status === "queued" || activeJob?.status === "running";
   const isBusy = sendingTest || isBackgroundBusy;
 
-  // Sending is driven by the authenticated server-side scheduled worker.
-  // This page only polls and displays job progress; it does not send email.
+  // Background processor nudger (runs sequentially)
+  useEffect(() => {
+    if (!isBackgroundBusy || !ownerKey) return;
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout>;
+
+    async function tick() {
+      try {
+        await nudge({ data: { jobId: activeJob.id } });
+        if (!cancelled && ownerKey) {
+          queryClient.invalidateQueries({ queryKey: ["sender-job", ownerKey] });
+        }
+      } catch {
+        // Network or server retry on next tick
+      }
+      if (!cancelled) {
+        timer = setTimeout(tick, 3000);
+      }
+    }
+
+    timer = setTimeout(tick, 1000);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [isBackgroundBusy, activeJob?.id, ownerKey, nudge, queryClient]);
 
   // Persist settings and draft to local storage
   useEffect(() => {
@@ -141,7 +167,7 @@ function SendPage() {
       });
     },
     onSuccess: () => {
-      toast.success("Sending started. It will continue in the background.");
+      toast.success("Sending started. Keep this page open while sending continues.");
       if (ownerKey) queryClient.invalidateQueries({ queryKey: ["sender-job", ownerKey] });
     },
     onError: (err) => {
@@ -295,7 +321,6 @@ function SendPage() {
   const isBetweenBatches =
     isBackgroundBusy &&
     nextIdx > 0 &&
-    nextIdx % 50 === 0 &&
     nextIdx < totalRecipients &&
     jobCooldownSec > 0;
 

@@ -33,7 +33,6 @@ function providerOf(email: string): Exclude<ProviderFilter, "all" | "unknown"> {
   ) {
     return "microsoft365";
   }
-  if (CPANEL_DOMAINS.has(domain)) return "cpanel";
   return "business";
 }
 
@@ -89,7 +88,7 @@ export function ContactListFilter() {
 
   const importedEmails = useMemo(() => emailsFromCsv(sourceText), [sourceText]);
   const domainsToCheck = useMemo(
-    () => [...new Set(importedEmails.map(emailDomain).filter((domain) => domain && true))],
+    () => [...new Set(importedEmails.map(emailDomain).filter(Boolean))],
     [importedEmails],
   );
 
@@ -98,9 +97,8 @@ export function ContactListFilter() {
       importedEmails.filter((email) => {
         if (filter === "all") return true;
         const knownProvider = providerOf(email);
-        if (filter === "cpanel") return dnsProvider === "cpanel";
-        if (filter === "unknown") return dnsResults[emailDomain(email)]?.provider === "unknown";
         const dnsProvider = dnsResults[emailDomain(email)]?.provider;
+        if (filter === "unknown") return dnsProvider === "unknown";
         if (filter === "microsoft365") return knownProvider === "microsoft365" || dnsProvider === "microsoft365";
         if (filter === "cpanel") return dnsProvider === "cpanel";
         return knownProvider === "business" && (!dnsProvider || dnsProvider === "business");

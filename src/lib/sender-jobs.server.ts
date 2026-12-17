@@ -38,9 +38,9 @@ const activeJobsInFlight = new Set<string>();
 // concurrent workers back off so they do not open conflicting SMTP sessions.
 const LEASE_LOCK_MS = 45_000;
 
-// Keep each HTTP invocation short; the browser requests the next chunk.
-// The existing SEND_BATCH value remains the provider/rate-limit boundary.
-const PROCESS_CHUNK_SIZE = 10;
+// Process larger chunks to reduce SMTP reconnects and server-call overhead.
+// Stay below the 50-recipient provider boundary for each SMTP connection.
+const PROCESS_CHUNK_SIZE = 25;
 
 /** Executes one atomic batch of emails for the oldest active sender job. */
 async function processSingleBatch(jobId?: string): Promise<{ active: boolean; doneBatch: boolean; waitingCooldown?: boolean }> {
@@ -270,9 +270,21 @@ async function processSingleBatch(jobId?: string): Promise<{ active: boolean; do
 }
 
 /**
- * Runs exactly one small chunk per request. The browser nudges the next chunk
- * after refreshing progress, keeping SMTP work within a short request window.
+ * Process successive chunks in one foreground-triggered request, up to the
+ * requested time budget. The browser still nudges the job; no background worker
+ * is introduced. A single chunk is allowed to finish before the budget is checked.
  */
-export async function runSenderJobStep(opts?: { jobId?: string }): Promise<{ active: boolean; doneBatch: boolean }> {
-  return processSingleBatch(opts?.jobId);
+export async function runSenderJobStep(opts?: {
+  jobId?: string;
+  budgetMs?: number;
+}): Promise<{ active: boolean; doneBatch: boolean }> {
+  const budgetMs = Math.max(1_000, Math.min(opts?.budgetMs ?? 15_000, 20_000));
+  const deadline = Date.now() + budgetMs;
+
+  let result = await processSingleBatch(opts?.jobId);
+  while (result.active && result.doneBatch && Date.now() < deadline) {
+    result = await processSingleBatch(opts?.jobId);
+  }
+
+  return { active: result.active, doneBatch: result.doneBatch };
 }

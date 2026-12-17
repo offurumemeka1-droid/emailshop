@@ -91,7 +91,7 @@ async function processSingleBatch(jobId?: string): Promise<{ active: boolean; do
 
   const startIdx = currentJob.next_index;
 
-  // Enforce at least 6 minutes after each 50 attempted recipients (500/hour per job).
+  // Enforce at least 1 minute after each 50 attempted recipients.
   const cooldownSeconds = Math.max(
     DEFAULT_BATCH_COOLDOWN_SECONDS,
     currentJob.batch_cooldown_seconds ?? DEFAULT_BATCH_COOLDOWN_SECONDS,

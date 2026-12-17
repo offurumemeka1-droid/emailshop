@@ -246,12 +246,38 @@ function Verify() {
   const totalCount = activeJob?.total_emails ?? 0;
   const percent = totalCount > 0 ? Math.min(100, Math.round((processedCount / totalCount) * 100)) : 0;
 
+  // Filter valid results (also guards against blocked providers)
+  const validResults = useMemo(
+    () => results.filter((r) => r.status === "valid" && !isBlockedProvider(r.email)),
+    [results],
+  );
+
   const downloadCsv = () => {
     if (results.length === 0) return;
     const header = ["Email", "Status", "Reason"];
     const rows = results.map((r) => [r.email, r.status, r.reason || ""]);
     const csv = toCsv([header, ...rows]);
     downloadText(`email-verification-${new Date().toISOString().slice(0, 10)}.csv`, csv);
+  };
+
+  const downloadValidCsv = () => {
+    if (validResults.length === 0) {
+      toast.info("No valid emails found to download.");
+      return;
+    }
+    const header = ["Email", "Status", "Reason"];
+    const rows = validResults.map((r) => [r.email, r.status, r.reason || ""]);
+    const csv = toCsv([header, ...rows]);
+    downloadText(`valid-emails-${new Date().toISOString().slice(0, 10)}.csv`, csv);
+  };
+
+  const downloadValidTxt = () => {
+    if (validResults.length === 0) {
+      toast.info("No valid emails found to download.");
+      return;
+    }
+    const textData = validResults.map((r) => r.email).join("\n");
+    downloadText(`valid-emails-${new Date().toISOString().slice(0, 10)}.txt`, textData);
   };
 
   return (
@@ -288,7 +314,7 @@ function Verify() {
                 {isRunning && " · You can safely close or leave this page"}
               </p>
             </div>
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               {isRunning ? (
                 <Button
                   type="button"
@@ -309,9 +335,19 @@ function Verify() {
                 </Button>
               )}
               {results.length > 0 && (
-                <Button type="button" variant="outline" onClick={downloadCsv}>
-                  Download CSV
-                </Button>
+                <>
+                  <Button
+                    type="button"
+                    className="bg-success text-background hover:bg-success/90"
+                    onClick={downloadValidCsv}
+                    disabled={validResults.length === 0}
+                  >
+                    Download valid ({validResults.length.toLocaleString("en-US")})
+                  </Button>
+                  <Button type="button" variant="outline" onClick={downloadCsv}>
+                    Download all (CSV)
+                  </Button>
+                </>
               )}
             </div>
           </div>
@@ -462,16 +498,36 @@ function Verify() {
             </table>
           </div>
 
-          <div className="mt-4 flex items-center justify-between">
+          <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
             <Link
               to="/send"
               className="text-sm font-semibold text-brand hover:underline"
             >
               Open in Sender &rarr;
             </Link>
-            <Button type="button" variant="outline" onClick={downloadCsv}>
-              Download CSV
-            </Button>
+            <div className="flex flex-wrap items-center gap-2">
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={downloadValidTxt}
+                disabled={validResults.length === 0}
+              >
+                Download valid (.txt)
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                className="bg-success text-background hover:bg-success/90"
+                onClick={downloadValidCsv}
+                disabled={validResults.length === 0}
+              >
+                Download valid ({validResults.length.toLocaleString("en-US")} CSV)
+              </Button>
+              <Button type="button" variant="outline" size="sm" onClick={downloadCsv}>
+                Download all (CSV)
+              </Button>
+            </div>
           </div>
         </section>
       )}

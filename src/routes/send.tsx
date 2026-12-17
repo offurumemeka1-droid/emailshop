@@ -107,13 +107,14 @@ function SendPage() {
 
   // Background processor nudger (runs sequentially)
   useEffect(() => {
-    if (!isBackgroundBusy || !ownerKey) return;
+    if (!isBackgroundBusy || !ownerKey || !activeJob?.id) return;
+    const jobId = activeJob.id;
     let cancelled = false;
     let timer: ReturnType<typeof setTimeout>;
 
     async function tick() {
       try {
-        await nudge({ data: { jobId: activeJob.id } });
+        await nudge({ data: { jobId } });
         if (!cancelled && ownerKey) {
           queryClient.invalidateQueries({ queryKey: ["sender-job", ownerKey] });
         }

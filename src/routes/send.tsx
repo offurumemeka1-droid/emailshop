@@ -24,7 +24,6 @@ import {
 import {
   clearSenderJob,
   getActiveSenderJob,
-  nudgeSenderProcessor,
   sendLetterBatch,
   startSenderJob,
   stopSenderJob,
@@ -69,7 +68,7 @@ function SendPage() {
   // Default pause between emails: 1s
   const [pauseSeconds, setPauseSeconds] = useState<(typeof PAUSE_CHOICES)[number]>(1);
 
-  // Default cooldown between 50-email batches: 2 minutes (120 seconds)
+  // Default cooldown between 50-email batches: 1 minute (60 seconds)
   const [batchCooldownSeconds, setBatchCooldownSeconds] = useState<number>(DEFAULT_BATCH_COOLDOWN_SECONDS);
 
   const [testRecipient, setTestRecipient] = useState("");
@@ -88,7 +87,6 @@ function SendPage() {
   const startJob = useServerFn(startSenderJob);
   const stopJob = useServerFn(stopSenderJob);
   const clearJob = useServerFn(clearSenderJob);
-  const nudge = useServerFn(nudgeSenderProcessor);
   const getActiveJob = useServerFn(getActiveSenderJob);
 
   // Poll background job
@@ -105,32 +103,8 @@ function SendPage() {
   const isBackgroundBusy = activeJob?.status === "queued" || activeJob?.status === "running";
   const isBusy = sendingTest || isBackgroundBusy;
 
-  // Background processor nudger (runs sequentially)
-  useEffect(() => {
-    if (!isBackgroundBusy || !ownerKey) return;
-    let cancelled = false;
-    let timer: ReturnType<typeof setTimeout>;
-
-    async function tick() {
-      try {
-        await nudge({ data: { jobId: activeJob.id } });
-        if (!cancelled && ownerKey) {
-          queryClient.invalidateQueries({ queryKey: ["sender-job", ownerKey] });
-        }
-      } catch {
-        // Network or server retry on next tick
-      }
-      if (!cancelled) {
-        timer = setTimeout(tick, 3000);
-      }
-    }
-
-    timer = setTimeout(tick, 1000);
-    return () => {
-      cancelled = true;
-      clearTimeout(timer);
-    };
-  }, [isBackgroundBusy, activeJob?.id, ownerKey, nudge, queryClient]);
+  // Sending is driven by the authenticated server-side scheduled worker.
+  // This page only polls and displays job progress; it does not send email.
 
   // Persist settings and draft to local storage
   useEffect(() => {
@@ -167,7 +141,7 @@ function SendPage() {
       });
     },
     onSuccess: () => {
-      toast.success("Sending started. Keep this page open while sending continues.");
+      toast.success("Sending started. It will continue in the background.");
       if (ownerKey) queryClient.invalidateQueries({ queryKey: ["sender-job", ownerKey] });
     },
     onError: (err) => {

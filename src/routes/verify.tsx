@@ -347,6 +347,8 @@ function Verify() {
     return counts;
   }, [mailHostResults]);
 
+  const cpanelWebmailCount = hostCategoryCounts.cpanel + hostCategoryCounts["namecheap-private-email"];
+
   const filteredContacts = useMemo(() => list.filter((email) => {
     if (contactFilter === "all") return true;
     const category = hostCategoryFor(email);
@@ -626,7 +628,7 @@ function Verify() {
             <Button type="button" variant="outline" disabled={filteredContacts.length === 0} onClick={() => { const csv = toCsv([["Email"], ...filteredContacts.map((email) => [email])]); downloadText(`verifier-contacts-${contactFilter}.csv`, csv); }}>Export filtered CSV</Button>
           </div>
           {hostLookupMessage && <p className="mt-2 text-xs text-muted-foreground" role="status">{hostLookupMessage}</p>}
-          {Object.keys(mailHostResults).length > 0 && <p className="mt-2 text-xs text-muted-foreground">Checked {Object.keys(mailHostResults).length.toLocaleString("en-US")} domains: cPanel Webmail (including Namecheap Private Email) { (hostCategoryCounts.cpanel + hostCategoryCounts["namecheap-private-email"]).toLocaleString("en-US")}, likely cPanel {hostCategoryCounts["likely-cpanel"]}, Namecheap Webmail {hostCategoryCounts["namecheap-webmail"]}, Microsoft 365 {hostCategoryCounts.microsoft365}, likely Microsoft 365 {hostCategoryCounts["likely-microsoft365"]}, other {hostCategoryCounts.other}, unknown {hostCategoryCounts.unknown}.</p>}
+          {Object.keys(mailHostResults).length > 0 && <p className="mt-2 text-xs text-muted-foreground">Checked {Object.keys(mailHostResults).length.toLocaleString("en-US")} domains: cPanel Webmail (including Namecheap Private Email) {cpanelWebmailCount.toLocaleString("en-US")}, likely cPanel {hostCategoryCounts["likely-cpanel"]}, Namecheap Webmail {hostCategoryCounts["namecheap-webmail"]}, Microsoft 365 {hostCategoryCounts.microsoft365}, likely Microsoft 365 {hostCategoryCounts["likely-microsoft365"]}, other {hostCategoryCounts.other}, unknown {hostCategoryCounts.unknown}.</p>}
           <p className="mt-2 text-xs text-muted-foreground">The combined cPanel/Namecheap filter includes confirmed/likely cPanel, Namecheap shared-hosting Webmail (web-hosting.com MX), and Namecheap Private Email (privateemail.com MX). Namecheap Private Email is included in the cPanel Webmail count for filtering and reporting, although its underlying mail service is technically separate from cPanel. cPanel detection also checks known hosting MX fingerprints, cPanel’s official autodiscover SRV record, and whether mail.<domain> shares an IP with cPanel service hostnames such as webmail, cpanel, WHM, cpcontacts or cpcalendars. A shared IP is marked likely cPanel, not confirmed. Microsoft 365 detection checks Exchange Online MX and official autodiscover records. DNS cannot prove that an individual mailbox exists. This classification does not change verification status.</p>
           {filteredContacts.length > 0 && <div className="mt-4 max-h-56 overflow-auto rounded-lg border border-border bg-background p-3"><ul className="space-y-1 font-mono text-xs">{filteredContacts.slice(0, 100).map((email) => <li key={email}>{email}</li>)}</ul>{filteredContacts.length > 100 && <p className="mt-2 text-xs text-muted-foreground">Preview limited to 100 addresses. Export includes all {filteredContacts.length.toLocaleString("en-US")}.</p>}</div>}
         </div>

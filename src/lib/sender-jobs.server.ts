@@ -91,8 +91,11 @@ async function processSingleBatch(jobId?: string): Promise<{ active: boolean; do
 
   const startIdx = currentJob.next_index;
 
-  // Batch cooldown check: after finishing a batch of 50, pause before the next 50
-  const cooldownSeconds = currentJob.batch_cooldown_seconds ?? DEFAULT_BATCH_COOLDOWN_SECONDS;
+  // Enforce at least 6 minutes after each 50 attempted recipients (500/hour per job).
+  const cooldownSeconds = Math.max(
+    DEFAULT_BATCH_COOLDOWN_SECONDS,
+    currentJob.batch_cooldown_seconds ?? DEFAULT_BATCH_COOLDOWN_SECONDS,
+  );
   if (startIdx > 0 && startIdx % SEND_BATCH === 0 && cooldownSeconds > 0 && currentJob.updated_at) {
     const elapsedMs = Date.now() - new Date(currentJob.updated_at).getTime();
     const cooldownMs = cooldownSeconds * 1000;

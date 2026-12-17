@@ -387,7 +387,7 @@ function Verify() {
 
       {/* Active background status card */}
       {activeJob && (
-        <section className="mt-8 rounded-2xl border border-border/80 bg-card p-6 shadow-sm">
+        <section className="mt-8 border-2 border-foreground bg-card p-4 shadow-hard sm:p-6">
           <div className="flex flex-wrap items-center justify-between gap-4">
             <div>
               <div className="flex items-center gap-2">
@@ -429,7 +429,7 @@ function Verify() {
                 <>
                   <Button
                     type="button"
-                    className="bg-success text-background hover:bg-success/90"
+                    className="border-2 border-foreground bg-success text-background shadow-hard-sm hover:bg-success/90"
                     onClick={downloadValidCsv}
                     disabled={validResults.length === 0}
                   >
@@ -443,7 +443,7 @@ function Verify() {
             </div>
           </div>
 
-          <div className="mt-4 h-2 w-full overflow-hidden rounded-full bg-muted">
+          <div className="mt-4 h-2 w-full overflow-hidden border border-border bg-muted">
             <div
               className="h-full bg-brand transition-all duration-300"
               style={{ width: `${percent}%` }}
@@ -451,25 +451,25 @@ function Verify() {
           </div>
 
           <div className="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-4">
-            <div className="rounded-xl border border-border/60 bg-muted/30 p-3">
+            <div className="border border-border bg-background p-3">
               <span className="text-xs font-semibold text-muted-foreground">Valid</span>
               <p className="font-mono text-xl font-bold text-success">
                 {(activeJob.valid_count ?? 0).toLocaleString("en-US")}
               </p>
             </div>
-            <div className="rounded-xl border border-border/60 bg-muted/30 p-3">
+            <div className="border border-border bg-background p-3">
               <span className="text-xs font-semibold text-muted-foreground">Risky</span>
               <p className="font-mono text-xl font-bold text-warning">
                 {(activeJob.risky_count ?? 0).toLocaleString("en-US")}
               </p>
             </div>
-            <div className="rounded-xl border border-border/60 bg-muted/30 p-3">
+            <div className="border border-border bg-background p-3">
               <span className="text-xs font-semibold text-muted-foreground">Invalid</span>
               <p className="font-mono text-xl font-bold text-destructive">
                 {(activeJob.invalid_count ?? 0).toLocaleString("en-US")}
               </p>
             </div>
-            <div className="rounded-xl border border-border/60 bg-muted/30 p-3">
+            <div className="border border-border bg-background p-3">
               <span className="text-xs font-semibold text-muted-foreground">Unknown</span>
               <p className="font-mono text-xl font-bold text-muted-foreground">
                 {(activeJob.unknown_count ?? 0).toLocaleString("en-US")}
@@ -485,7 +485,7 @@ function Verify() {
           e.preventDefault();
           startMutation.mutate();
         }}
-        className="mt-8 rounded-2xl border border-border/80 bg-card p-6 shadow-sm"
+        className="mt-8 border-2 border-foreground bg-card p-4 shadow-hard sm:p-6"
       >
         <div className="flex flex-wrap items-baseline justify-between gap-2">
           <label htmlFor="verifier-input" className="text-sm font-semibold">
@@ -496,7 +496,7 @@ function Verify() {
           </span>
         </div>
 
-        <div className="mt-4 rounded-xl border border-border/70 bg-muted/20 p-4">
+        <div className="mt-4 border-2 border-foreground bg-background p-4">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
               <p className="text-sm font-semibold">Domain mail-host classification</p>
@@ -523,7 +523,7 @@ function Verify() {
           rows={10}
           disabled={isRunning}
           placeholder="sales@company.com&#10;contact@agency.org&#10;info@domain.co.uk"
-          className="mt-2 w-full rounded-xl border border-input bg-background p-3 font-mono text-sm shadow-inner focus:border-brand focus:outline-none focus:ring-2 focus:ring-brand/20 disabled:opacity-60"
+          className="mt-2 w-full border-2 border-foreground bg-background p-3 font-mono text-sm outline-hidden focus-visible:ring-3 focus-visible:ring-ring disabled:opacity-60"
         />
 
         <input
@@ -568,7 +568,7 @@ function Verify() {
 
           <Button
             type="submit"
-            className="bg-brand text-brand-foreground hover:bg-brand/90"
+            className="border-2 border-foreground bg-brand text-brand-foreground shadow-hard-sm hover:bg-brand/90"
             disabled={isRunning || list.length === 0 || startMutation.isPending}
           >
             {isRunning ? "Verifying in background..." : "Verify emails in background"}
@@ -578,13 +578,13 @@ function Verify() {
 
       {/* Results table */}
       {results.length > 0 && (
-        <section className="mt-8 rounded-2xl border border-border/80 bg-card p-6 shadow-sm">
+        <section className="mt-8 border-2 border-foreground bg-card p-4 shadow-hard sm:p-6">
           <h2 className="font-display text-lg font-bold">Verification Results</h2>
           <p className="mt-1 text-sm text-muted-foreground">
             Showing first {Math.min(results.length, SHOWN_ROWS).toLocaleString("en-US")} results. Download CSV for the full report.
           </p>
 
-          <div className="mt-4 max-h-96 overflow-y-auto rounded-xl border border-border/60">
+          <div className="mt-4 max-h-96 overflow-y-auto border border-border">
             <table className="w-full text-left text-sm">
               <thead className="sticky top-0 border-b border-border/60 bg-muted/60 text-xs font-semibold uppercase tracking-wider text-muted-foreground">
                 <tr>

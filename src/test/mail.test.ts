@@ -2,7 +2,19 @@ import { describe, expect, it } from "vitest";
 
 import { buildMime, fillPlaceholders, htmlToText, letterSchema, recipientValues, smtpSchema, EMPTY_SMTP } from "@/lib/mail";
 
-const decode = (b64: string) => new TextDecoder().decode(Uint8Array.from(atob(b64.replace(/\s+/g, "")), (c) => c.charCodeAt(0)));
+const decodeQuotedPrintable = (input: string) => {
+  const normalized = input.replace(/\r\n/g, "\n").replace(/=\n/g, "").replace(/\n$/, "");
+  const bytes: number[] = [];
+  for (let i = 0; i < normalized.length; i++) {
+    if (normalized[i] === "=" && /^[\da-f]{2}$/i.test(normalized.slice(i + 1, i + 3))) {
+      bytes.push(parseInt(normalized.slice(i + 1, i + 3), 16));
+      i += 2;
+    } else {
+      bytes.push(normalized.charCodeAt(i));
+    }
+  }
+  return new TextDecoder().decode(new Uint8Array(bytes));
+};
 
 describe("sender: HTML letter with a plain-text copy", () => {
   const mime = buildMime({
@@ -22,8 +34,8 @@ describe("sender: HTML letter with a plain-text copy", () => {
     const parts = mime.split("--b1");
     const html = parts.find((p) => p.includes("text/html"))!;
     const text = parts.find((p) => p.includes("text/plain"))!;
-    expect(decode(html.split("\r\n\r\n")[1]!)).toBe("<p>Hi <b>Acme</b></p>");
-    expect(decode(text.split("\r\n\r\n")[1]!)).toBe("Hi Acme");
+    expect(decodeQuotedPrintable(html.split("\r\n\r\n")[1]!)).toBe("<p>Hi <b>Acme</b></p>");
+    expect(decodeQuotedPrintable(text.split("\r\n\r\n")[1]!)).toBe("Hi Acme");
   });
 
   it("encodes a non-English subject and names the sender", () => {
@@ -47,8 +59,8 @@ describe("sender: plain text letter", () => {
   it("uses the written plain text instead of a copy of the HTML", () => {
     const mime = buildMime({ ...base, html: "<p>Hi <b>Acme</b></p>", text: "Hello Acme,\nplain version" });
     const parts = mime.split("--b1");
-    expect(decode(parts.find((p) => p.includes("text/plain"))!.split("\r\n\r\n")[1]!)).toBe("Hello Acme,\nplain version");
-    expect(decode(parts.find((p) => p.includes("text/html"))!.split("\r\n\r\n")[1]!)).toBe("<p>Hi <b>Acme</b></p>");
+    expect(decodeQuotedPrintable(parts.find((p) => p.includes("text/plain"))!.split("\r\n\r\n")[1]!)).toBe("Hello Acme,\nplain version");
+    expect(decodeQuotedPrintable(parts.find((p) => p.includes("text/html"))!.split("\r\n\r\n")[1]!)).toBe("<p>Hi <b>Acme</b></p>");
   });
 
   it("sends plain text only when there is no HTML letter", () => {
@@ -56,7 +68,7 @@ describe("sender: plain text letter", () => {
     expect(mime).toContain("Content-Type: text/plain; charset=UTF-8");
     expect(mime).not.toContain("multipart/alternative");
     expect(mime).not.toContain("text/html");
-    expect(decode(mime.split("\r\n\r\n")[1]!)).toBe("Just text");
+    expect(decodeQuotedPrintable(mime.split("\r\n\r\n")[1]!)).toBe("Just text");
   });
 
   it("needs an HTML letter or a plain text letter", () => {

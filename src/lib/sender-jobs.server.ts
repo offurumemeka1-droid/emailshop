@@ -267,18 +267,9 @@ async function processSingleBatch(jobId?: string): Promise<{ active: boolean; do
 }
 
 /**
- * Runs sender work with an optional time budget (in milliseconds).
- * Loops batches while budget permits, but halts if a batch enters cooldown.
+ * Runs exactly one small chunk per request. The browser nudges the next chunk
+ * after refreshing progress, keeping SMTP work within a short request window.
  */
-export async function runSenderJobStep(opts?: { budgetMs?: number; jobId?: string }): Promise<{ active: boolean; doneBatch: boolean }> {
-  const budgetMs = opts?.budgetMs ?? 0;
-  const deadline = Date.now() + budgetMs;
-
-  let lastResult = await processSingleBatch(opts?.jobId);
-
-  while (lastResult.active && lastResult.doneBatch && !lastResult.waitingCooldown && Date.now() < deadline) {
-    lastResult = await processSingleBatch(opts?.jobId);
-  }
-
-  return lastResult;
-      }
+export async function runSenderJobStep(opts?: { jobId?: string }): Promise<{ active: boolean; doneBatch: boolean }> {
+  return processSingleBatch(opts?.jobId);
+}

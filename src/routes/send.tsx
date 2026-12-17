@@ -321,6 +321,7 @@ function SendPage() {
   const isBetweenBatches =
     isBackgroundBusy &&
     nextIdx > 0 &&
+    nextIdx % 50 === 0 &&
     nextIdx < totalRecipients &&
     jobCooldownSec > 0;
 

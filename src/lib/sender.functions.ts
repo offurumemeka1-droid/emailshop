@@ -153,7 +153,7 @@ export const startSenderJob = createServerFn({
     // Process the first batch during this request. The user keeps the page open
     // and can explicitly continue subsequent batches; no background worker is needed.
     try {
-      await runSenderJobStep({ budgetMs: 25_000 });
+      await runSenderJobStep({ budgetMs: 25_000, jobId: job.id });
     } catch (processingError) {
       console.error("Initial sender execution error:", processingError);
     }
@@ -229,9 +229,13 @@ export const getActiveSenderJob = createServerFn({
 export const nudgeSenderProcessor = createServerFn({
   method: "POST",
 })
-  .handler(async () => {
+  .inputValidator((d: { jobId: string }) =>
+    z.object({ jobId: z.string().uuid() }).parse(d)
+  )
+  .handler(async ({ data }) => {
     return runSenderJobStep({
-      budgetMs: 15000,
+      budgetMs: 15_000,
+      jobId: data.jobId,
     });
   });
 

@@ -1,34 +1,30 @@
-
+import { supabaseAdmin } from "@/integrations/supabase/client.server";
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
-
-import { supabaseAdmin } from "@/integrations/supabase/client.server";
-
 import {
   DEFAULT_BATCH_COOLDOWN_SECONDS,
-  letterSchema,
   SEND_BATCH,
+  letterSchema,
   smtpSchema,
 } from "./mail";
-
-import { sendLetters } from "./smtp.server";
 import { runSenderJobStep } from "./sender-jobs.server";
-import {
-  ensureWorkerActive,
-  syncWorkerSchedule,
-} from "./worker-schedule.server";
+import { sendLetters } from "./smtp.server";
+import { ensureWorkerActive, syncWorkerSchedule } from "./worker-schedule.server";
 
-const batchInput = z.object({
+const sendBatchInput = z.object({
   smtp: smtpSchema,
   letter: letterSchema,
   recipients: z.array(z.string().email().max(320)).min(1).max(SEND_BATCH),
-  pauseMs: z.number().min(0).max(5000),
+  pauseMs: z.number().int().min(0).max(60000).default(1000),
 });
 
-export const sendLetterBatch = createServerFn({
+/**
+ * Sends a direct batch (used for Test Send).
+ */
+export const sendBatch = createServerFn({
   method: "POST",
 })
-  .inputValidator((d) => batchInput.parse(d))
+  .inputValidator((d) => sendBatchInput.parse(d))
   .handler(async ({ data }) => {
     return sendLetters(
       data.smtp,
@@ -39,12 +35,13 @@ export const sendLetterBatch = createServerFn({
   });
 
 const startJobInput = z.object({
-  ownerKey: z.string().min(1),
+  ownerKey: z.string().uuid(),
   smtp: smtpSchema,
   letter: letterSchema,
-  recipients: z.array(z.string().email().max(320)).min(1),
-  pauseMs: z.number().min(0).max(5000),
-  batchCooldownSeconds: z.number()
+  recipients: z.array(z.string()).min(1),
+  pauseMs: z.number().int().min(0).max(60000).default(1000),
+  batchCooldownSeconds: z
+    .number()
     .int()
     .min(0)
     .max(3600)
@@ -52,20 +49,17 @@ const startJobInput = z.object({
 });
 
 /**
- * Creates a sender job.
+ * Creates a sender job and ensures the background worker is running.
  */
 export const startSenderJob = createServerFn({
   method: "POST",
 })
   .inputValidator((d) => startJobInput.parse(d))
   .handler(async ({ data }) => {
-
-    // Normalize and remove duplicate addresses.
+    // Normalize and deduplicate addresses
     const recipients = [
       ...new Set(
-        data.recipients.map((email) =>
-          email.trim().toLowerCase()
-        ),
+        data.recipients.map((email) => email.trim().toLowerCase()).filter(Boolean),
       ),
     ];
 
@@ -73,7 +67,7 @@ export const startSenderJob = createServerFn({
       throw new Error("No valid recipients supplied.");
     }
 
-    // Stop previous active jobs for this owner.
+    // Stop previous active jobs for this owner
     const { error: stopError } = await supabaseAdmin
       .from("sender_jobs")
       .update({
@@ -86,13 +80,10 @@ export const startSenderJob = createServerFn({
 
     if (stopError) {
       console.error("Previous job cancellation failed:", stopError);
-
-      throw new Error(
-        `Could not prepare sender: ${stopError.message}`,
-      );
+      throw new Error(`Could not prepare sender: ${stopError.message}`);
     }
 
-    // Create new sender job.
+    // Create new sender job
     const { data: job, error } = await supabaseAdmin
       .from("sender_jobs")
       .insert({
@@ -102,8 +93,6 @@ export const startSenderJob = createServerFn({
         smtp_host: data.smtp.host,
         smtp_port: data.smtp.port,
         smtp_security: data.smtp.security,
-
-        // FIX: This required database column was missing.
         auth_method: data.smtp.authMethod ?? "plain",
 
         smtp_username: data.smtp.username,
@@ -136,82 +125,44 @@ export const startSenderJob = createServerFn({
       .select("id")
       .single();
 
-    // Report the actual database error.
     if (error || !job) {
       console.error("Sender job creation error:", error);
-
-      throw new Error(
-        `Could not create sending job: ${
-          error?.message ?? "No job returned by database"
-        } ${
-          error?.details ?? ""
-        } ${
-          error?.hint ?? ""
-        } ${
-          error?.code ? `Code: ${error.code}` : ""
-        }`,
-      );
+      throw new Error(`Could not create sending job: ${error?.message ?? "No job returned by database"}`);
     }
 
-    // Activate background worker.
-    try {
-      await ensureWorkerActive();
-    } catch (workerError) {
-      console.error(
-        "Sender worker activation failed:",
-        workerError,
-      );
-    }
+    // Immediately wake the background cron schedule
+    await ensureWorkerActive();
 
-    // Start initial processing.
-    void runSenderJobStep({
-      budgetMs: 30000,
-    }).catch((err) => {
+    // Start the first micro-chunk
+    void runSenderJobStep({ budgetMs: 15000 }).catch((err) => {
       console.error("Initial sender execution error:", err);
     });
 
     return {
       jobId: job.id,
       status: "queued",
-      totalRecipients: recipients.length,
     };
   });
 
 /**
- * Get latest sender job.
+ * Get latest sender job for visitor.
  */
-export const getActiveSenderJob = createServerFn({
+export const getSenderJob = createServerFn({
   method: "GET",
 })
-  .inputValidator((d: { ownerKey: string }) =>
-    z.object({
-      ownerKey: z.string().min(1),
-    }).parse(d)
-  )
+  .inputValidator((d) => z.object({ ownerKey: z.string().uuid() }).parse(d))
   .handler(async ({ data }) => {
-
     const { data: job, error } = await supabaseAdmin
       .from("sender_jobs")
-      .select(`
-        id,
-        status,
-        total_recipients,
-        next_index,
-        batch_cooldown_seconds,
-        sent_count,
-        failed_count,
-        error_message,
-        outcomes,
-        created_at,
-        updated_at
-      `)
+      .select(
+        "id, owner_key, status, total_recipients, next_index, sent_count, failed_count, error_message, outcomes, created_at, updated_at, pause_ms, batch_cooldown_seconds",
+      )
       .eq("owner_key", data.ownerKey)
       .order("created_at", { ascending: false })
       .limit(1)
       .maybeSingle();
 
     if (error) {
-      console.error("Sender job retrieval error:", error);
       throw new Error(`Could not retrieve sender job: ${error.message}`);
     }
 
@@ -219,16 +170,14 @@ export const getActiveSenderJob = createServerFn({
   });
 
 /**
- * Manually trigger sender processing.
+ * Manually trigger sender processing from the browser nudger.
  */
-export const nudgeSenderProcessor = createServerFn({
+export const nudgeSenderJob = createServerFn({
   method: "POST",
-})
-  .handler(async () => {
-    return runSenderJobStep({
-      budgetMs: 15000,
-    });
-  });
+}).handler(async () => {
+  await runSenderJobStep({ budgetMs: 12000 });
+  return { ok: true };
+});
 
 /**
  * Stop sender job.
@@ -236,14 +185,8 @@ export const nudgeSenderProcessor = createServerFn({
 export const stopSenderJob = createServerFn({
   method: "POST",
 })
-  .inputValidator((d: { ownerKey: string; jobId: string }) =>
-    z.object({
-      ownerKey: z.string().min(1),
-      jobId: z.string().uuid(),
-    }).parse(d)
-  )
+  .inputValidator((d) => z.object({ ownerKey: z.string().uuid(), jobId: z.string().uuid() }).parse(d))
   .handler(async ({ data }) => {
-
     const { error } = await supabaseAdmin
       .from("sender_jobs")
       .update({
@@ -252,14 +195,14 @@ export const stopSenderJob = createServerFn({
         updated_at: new Date().toISOString(),
       })
       .eq("id", data.jobId)
-      .eq("owner_key", data.ownerKey);
+      .eq("owner_key", data.ownerKey)
+      .in("status", ["queued", "running"]);
 
     if (error) {
       throw new Error(`Could not stop sender job: ${error.message}`);
     }
 
     await syncWorkerSchedule();
-
     return { ok: true };
   });
 
@@ -269,14 +212,8 @@ export const stopSenderJob = createServerFn({
 export const clearSenderJob = createServerFn({
   method: "POST",
 })
-  .inputValidator((d: { ownerKey: string; jobId: string }) =>
-    z.object({
-      ownerKey: z.string().min(1),
-      jobId: z.string().uuid(),
-    }).parse(d)
-  )
+  .inputValidator((d) => z.object({ ownerKey: z.string().uuid(), jobId: z.string().uuid() }).parse(d))
   .handler(async ({ data }) => {
-
     const { error } = await supabaseAdmin
       .from("sender_jobs")
       .delete()
@@ -287,5 +224,6 @@ export const clearSenderJob = createServerFn({
       throw new Error(`Could not clear sender job: ${error.message}`);
     }
 
+    await syncWorkerSchedule();
     return { ok: true };
   });

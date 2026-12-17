@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   validate:
@@ -28,9 +28,25 @@ jobs:
           bun-version: latest
       - name: Install dependencies
         run: bun install --frozen-lockfile
+      - name: Apply Prettier formatting
+        run: bunx prettier --write "**/*.{ts,tsx}"
+      - name: ESLint
+        run: bun run lint
       - name: TypeScript check
         run: bunx tsc --noEmit
       - name: Production build
         run: bun run build
       - name: Tests
         run: bun run test
+      - name: Commit formatting changes to main
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        run: |
+          if [ -n "$(git status --porcelain)" ]; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add -u
+            git commit -m "Format TypeScript files with Prettier"
+            git push origin HEAD:main
+          else
+            echo "No formatting changes needed."
+          fi

@@ -38,9 +38,8 @@ const activeJobsInFlight = new Set<string>();
 // concurrent workers back off so they do not open conflicting SMTP sessions.
 const LEASE_LOCK_MS = 45_000;
 
-// Process larger chunks to reduce SMTP reconnects and server-call overhead.
-// Stay below the 50-recipient provider boundary for each SMTP connection.
-const PROCESS_CHUNK_SIZE = 25;
+// Process up to the provider's 50-recipient per-send boundary per SMTP connection.
+const PROCESS_CHUNK_SIZE = 50;
 
 /** Executes one atomic batch of emails for the oldest active sender job. */
 async function processSingleBatch(jobId?: string): Promise<{ active: boolean; doneBatch: boolean; waitingCooldown?: boolean }> {

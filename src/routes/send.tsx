@@ -317,8 +317,8 @@ function SendPage() {
   const progressPercent = totalRecipients > 0 ? Math.min(100, Math.round((totalProcessed / totalRecipients) * 100)) : 0;
 
   // Compute cooldown countdown state
-  const jobCooldownSec = (activeJob as any)?.batch_cooldown_seconds ?? DEFAULT_BATCH_COOLDOWN_SECONDS;
-  const nextIdx = (activeJob as any)?.next_index ?? 0;
+  const jobCooldownSec = (activeJob as { batch_cooldown_seconds?: number } | null)?.batch_cooldown_seconds ?? DEFAULT_BATCH_COOLDOWN_SECONDS;
+  const nextIdx = (activeJob as { next_index?: number } | null)?.next_index ?? 0;
   const isBetweenBatches =
     isBackgroundBusy &&
     nextIdx > 0 &&

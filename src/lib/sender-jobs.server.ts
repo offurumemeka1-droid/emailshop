@@ -1,7 +1,6 @@
 import { supabaseAdmin } from "@/integrations/supabase/client.server";
 import { DEFAULT_BATCH_COOLDOWN_SECONDS, SEND_BATCH, type Letter, type SmtpSettings } from "./mail";
 import { sendLetters } from "./smtp.server";
-import { syncWorkerSchedule } from "./worker-schedule.server";
 
 export type SenderJobRow = {
   id: string;
@@ -53,7 +52,8 @@ async function processSingleBatch(jobId?: string): Promise<{ active: boolean; do
     .maybeSingle();
 
   if (error || !job) {
-    await syncWorkerSchedule();
+
+
     return { active: false, doneBatch: false };
   }
 
@@ -61,7 +61,8 @@ async function processSingleBatch(jobId?: string): Promise<{ active: boolean; do
 
   // Check if stopped or missing credentials
   if (currentJob.status === "stopped") {
-    await syncWorkerSchedule();
+
+
     return { active: false, doneBatch: false };
   }
 
@@ -74,7 +75,8 @@ async function processSingleBatch(jobId?: string): Promise<{ active: boolean; do
         updated_at: new Date().toISOString(),
       })
       .eq("id", currentJob.id);
-    await syncWorkerSchedule();
+
+
     return { active: false, doneBatch: false };
   }
 
@@ -114,7 +116,8 @@ async function processSingleBatch(jobId?: string): Promise<{ active: boolean; do
         updated_at: new Date().toISOString(),
       })
       .eq("id", currentJob.id);
-    await syncWorkerSchedule();
+
+
     return { active: false, doneBatch: true };
   }
 
@@ -128,7 +131,8 @@ async function processSingleBatch(jobId?: string): Promise<{ active: boolean; do
         updated_at: new Date().toISOString(),
       })
       .eq("id", currentJob.id);
-    await syncWorkerSchedule();
+
+
     return { active: false, doneBatch: true };
   }
 
@@ -189,7 +193,8 @@ async function processSingleBatch(jobId?: string): Promise<{ active: boolean; do
       .single();
 
     if (!refreshedJob || refreshedJob.status === "stopped") {
-      await syncWorkerSchedule();
+
+
       return { active: false, doneBatch: true };
     }
 
@@ -214,7 +219,8 @@ async function processSingleBatch(jobId?: string): Promise<{ active: boolean; do
       .eq("id", currentJob.id);
 
     if (isFinished) {
-      await syncWorkerSchedule();
+
+
     }
 
     return { active: !isFinished, doneBatch: true };
@@ -246,7 +252,8 @@ async function processSingleBatch(jobId?: string): Promise<{ active: boolean; do
       .eq("id", currentJob.id);
 
     if (isFinished) {
-      await syncWorkerSchedule();
+
+
     }
 
     return { active: !isFinished, doneBatch: true };

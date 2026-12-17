@@ -1,4 +1,6 @@
 import { supabaseAdmin } from "@/integrations/supabase/client.server";
+import { senderSupabaseAdmin } from "./sender-db.server";
+import { verifierSupabaseAdmin } from "./verifier-db.server";
 
 /**
  * Checks all background queues (extraction, sender, verifier).
@@ -16,7 +18,7 @@ export async function syncWorkerSchedule(): Promise<boolean> {
     // 2. Check for active sender jobs
     let senderCount = 0;
     try {
-      const { count } = await (supabaseAdmin as any)
+      const { count } = await senderSupabaseAdmin
         .from("sender_jobs")
         .select("*", { count: "exact", head: true })
         .in("status", ["queued", "running"]);
@@ -28,7 +30,7 @@ export async function syncWorkerSchedule(): Promise<boolean> {
     // 3. Check for active verifier jobs
     let verifierCount = 0;
     try {
-      const { count } = await (supabaseAdmin as any)
+      const { count } = await verifierSupabaseAdmin
         .from("verifier_jobs")
         .select("*", { count: "exact", head: true })
         .in("status", ["queued", "running"]);

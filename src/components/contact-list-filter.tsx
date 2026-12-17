@@ -1,25 +1,20 @@
 import { useMemo, useState } from "react";
 import { emailsFromCsv } from "@/lib/emails";
 
-type ProviderFilter = "all" | "webmail" | "microsoft365" | "business" | "unknown";
-type DnsProvider = "microsoft365" | "webmail" | "business" | "unknown";
+type ProviderFilter = "all" | "cpanel" | "microsoft365" | "business" | "unknown";
+type DnsProvider = "microsoft365" | "cpanel" | "business" | "unknown";
 type DnsResult = { provider: DnsProvider; mx: string[]; checkedAt: number };
 
-const WEBMAIL_DOMAINS = new Set([
-  "gmail.com", "googlemail.com", "yahoo.com", "yahoo.co.uk", "yahoo.ca",
-  "outlook.com", "hotmail.com", "live.com", "msn.com", "icloud.com",
-  "me.com", "mac.com", "aol.com", "proton.me", "protonmail.com",
-  "zoho.com", "gmx.com", "gmx.net", "yandex.com", "mail.com",
-  "fastmail.com", "hey.com",
-]);
-
 const MICROSOFT_MX = ["mail.protection.outlook.com"];
-const WEBMAIL_MX = [
-  "aspmx.l.google.com", "google.com", "yahoodns.net", "yahoodns.com",
-  "icloud.com", "protonmail.ch", "protonmail.com", "zoho.com",
-  "gmx.net", "gmx.com", "messagingengine.com", "fastmail.com",
-  "outlook.com",
-];
+const CPANEL_MX = ["cpanel", "web-hosting.com"];
+
+function isCpanelMx(host: string, domain: string): boolean {
+  // cPanel commonly uses mail.<domain>; server names may also explicitly contain cPanel.
+  // This is a best-effort DNS heuristic, not definitive proof of the hosting control panel.
+  return host === `mail.${domain}` ||
+    host.includes("cpanel") ||
+    CPANEL_MX.some((suffix) => host === suffix || host.endsWith(`.${suffix}`));
+}
 
 function emailDomain(email: string): string {
   return email.split("@")[1]?.toLowerCase().replace(/\.$/, "") ?? "";
@@ -38,7 +33,7 @@ function providerOf(email: string): Exclude<ProviderFilter, "all" | "unknown"> {
   ) {
     return "microsoft365";
   }
-  if (WEBMAIL_DOMAINS.has(domain)) return "webmail";
+  if (CPANEL_DOMAINS.has(domain)) return "cpanel";
   return "business";
 }
 
@@ -46,12 +41,12 @@ function normalizeMx(value: string): string {
   return value.trim().toLowerCase().replace(/^\d+\s+/, "").replace(/\.$/, "");
 }
 
-function classifyMx(mxHosts: string[]): DnsProvider {
+function classifyMx(mxHosts: string[], domain: string): DnsProvider {
   if (mxHosts.some((host) => MICROSOFT_MX.some((suffix) => host === suffix || host.endsWith(`.${suffix}`)))) {
     return "microsoft365";
   }
-  if (mxHosts.some((host) => WEBMAIL_MX.some((suffix) => host === suffix || host.endsWith(`.${suffix}`)))) {
-    return "webmail";
+  if (mxHosts.some((host) => isCpanelMx(host, domain))) {
+    return "cpanel";
   }
   return mxHosts.length > 0 ? "business" : "unknown";
 }
@@ -78,7 +73,7 @@ async function lookupMx(domain: string): Promise<DnsResult> {
     const mx = (data.Answer ?? [])
       .filter((answer) => answer.type === 15 && typeof answer.data === "string")
       .map((answer) => normalizeMx(answer.data!));
-    return { provider: classifyMx(mx), mx, checkedAt: Date.now() };
+    return { provider: classifyMx(mx, domain), mx, checkedAt: Date.now() };
   } finally {
     window.clearTimeout(timeout);
   }
@@ -94,7 +89,7 @@ export function ContactListFilter() {
 
   const importedEmails = useMemo(() => emailsFromCsv(sourceText), [sourceText]);
   const domainsToCheck = useMemo(
-    () => [...new Set(importedEmails.map(emailDomain).filter((domain) => domain && !WEBMAIL_DOMAINS.has(domain)))],
+    () => [...new Set(importedEmails.map(emailDomain).filter((domain) => domain && true))],
     [importedEmails],
   );
 
@@ -103,11 +98,11 @@ export function ContactListFilter() {
       importedEmails.filter((email) => {
         if (filter === "all") return true;
         const knownProvider = providerOf(email);
-        if (knownProvider === "webmail") return filter === "webmail";
+        if (filter === "cpanel") return dnsProvider === "cpanel";
         if (filter === "unknown") return dnsResults[emailDomain(email)]?.provider === "unknown";
         const dnsProvider = dnsResults[emailDomain(email)]?.provider;
         if (filter === "microsoft365") return knownProvider === "microsoft365" || dnsProvider === "microsoft365";
-        if (filter === "webmail") return dnsProvider === "webmail";
+        if (filter === "cpanel") return dnsProvider === "cpanel";
         return knownProvider === "business" && (!dnsProvider || dnsProvider === "business");
       }),
     [dnsResults, filter, importedEmails],
@@ -223,7 +218,7 @@ export function ContactListFilter() {
               className="h-11 w-full border-2 border-foreground bg-background px-3 text-sm"
             >
               <option value="all">All email addresses</option>
-              <option value="webmail">Webmail-hosted addresses</option>
+              <option value="cpanel">cPanel Webmail addresses</option>
               <option value="microsoft365">Microsoft 365-hosted addresses</option>
               <option value="business">Other business mail providers</option>
               <option value="unknown">Unknown / no MX result</option>
@@ -255,11 +250,11 @@ export function ContactListFilter() {
           {isClassifying ? `Checking MX records… ${dnsProgress.done}/${dnsProgress.total}` : "Classify domains using DNS"}
         </button>
         <p className="text-xs text-muted-foreground" aria-live="polite">
-          {checkedCount} of {domainsToCheck.length} custom/public domains checked
+          {checkedCount} of {domainsToCheck.length} domains checked
         </p>
       </div>
       <p className="mt-2 text-xs text-muted-foreground">
-        Uses public DNS MX records to identify the mail provider for each domain. Microsoft 365 is identified by MX hosts ending in mail.protection.outlook.com. A domain-level result does not confirm that an individual mailbox exists.
+        Uses public DNS MX records to estimate the mail provider. cPanel Webmail is identified using common cPanel/shared-hosting MX patterns such as mail.domain.com or hostnames containing “cpanel”; this is a best-effort estimate because MX records alone cannot prove that a server runs cPanel. Microsoft 365 is identified by MX hosts ending in mail.protection.outlook.com. DNS does not confirm that an individual mailbox exists.
       </p>
       {dnsError && <p className="mt-2 text-xs text-amber-700" role="status">{dnsError}</p>}
 

@@ -71,7 +71,7 @@ function isHostOrSubdomain(host: string, domain: string): boolean {
   return host === domain || host.endsWith("." + domain);
 }
 
-function classifyMailHost(mx: string[], signals: string[], matchingServiceIps: boolean): MailHostCategory {
+function classifyMailHost(mx: string[], signals: string[], matchingServiceIps: boolean, matchingCpanelServiceIps: boolean, domain: string): MailHostCategory {
   // Exchange Online is identified before generic hosting signals.
   if (mx.some((host) =>
     isHostOrSubdomain(host, "mail.protection.outlook.com") ||
@@ -101,9 +101,12 @@ function classifyMailHost(mx: string[], signals: string[], matchingServiceIps: b
     cpanelSignals.some((domain) => isHostOrSubdomain(host, domain))
   )) return "cpanel";
 
-  // Some migrations retain a generic mail.<domain> MX. Matching IPs for
-  // mail, autoconfig and autodiscover are useful evidence, but not proof.
-  if (matchingServiceIps && signals.includes("Autoconfig/autodiscover shares mail-server IP")) {
+  // Generic mail.<domain> MX records are common across many providers and
+  // are not enough by themselves. A shared IP with cPanel-specific service
+  // names (webmail/cpanel/whm/cpcontacts/cpcalendars) is stronger evidence.
+  const usesDomainMailMx = mx.some((host) => host === `mail.${domain}`);
+  if (usesDomainMailMx && matchingCpanelServiceIps) return "likely-cpanel";
+  if (usesDomainMailMx && matchingServiceIps && signals.includes("Autoconfig/autodiscover shares mail-server IP")) {
     return "likely-cpanel";
   }
 
@@ -130,24 +133,32 @@ async function queryDns(domain: string, type: "MX" | "SRV" | "A" | "AAAA" | "CNA
 }
 
 async function lookupMailHost(domain: string): Promise<MailHostResult> {
-  const [mxRaw, srvRaw, autoDiscoverCname, rootTxt, mailA, mailAAAA, autoConfigA, autoConfigAAAA, autoDiscoverA, autoDiscoverAAAA] =
-    await Promise.all([
-      queryDns(domain, "MX"),
-      queryDns(`_autodiscover._tcp.${domain}`, "SRV").catch(() => []),
-      queryDns(`autodiscover.${domain}`, "CNAME").catch(() => []),
-      queryDns(domain, "TXT").catch(() => []),
-      queryDns(`mail.${domain}`, "A").catch(() => []),
-      queryDns(`mail.${domain}`, "AAAA").catch(() => []),
-      queryDns(`autoconfig.${domain}`, "A").catch(() => []),
-      queryDns(`autoconfig.${domain}`, "AAAA").catch(() => []),
-      queryDns(`autodiscover.${domain}`, "A").catch(() => []),
-      queryDns(`autodiscover.${domain}`, "AAAA").catch(() => []),
-    ]);
+  const serviceNames = ["webmail", "cpanel", "whm", "cpcontacts", "cpcalendars"];
+  const [
+    mxRaw, srvRaw, autoDiscoverCname, rootTxt, mailA, mailAAAA,
+    autoConfigA, autoConfigAAAA, autoDiscoverA, autoDiscoverAAAA,
+    ...cpanelServiceRecords
+  ] = await Promise.all([
+    queryDns(domain, "MX"),
+    queryDns(`_autodiscover._tcp.${domain}`, "SRV").catch(() => []),
+    queryDns(`autodiscover.${domain}`, "CNAME").catch(() => []),
+    queryDns(domain, "TXT").catch(() => []),
+    queryDns(`mail.${domain}`, "A").catch(() => []),
+    queryDns(`mail.${domain}`, "AAAA").catch(() => []),
+    queryDns(`autoconfig.${domain}`, "A").catch(() => []),
+    queryDns(`autoconfig.${domain}`, "AAAA").catch(() => []),
+    queryDns(`autodiscover.${domain}`, "A").catch(() => []),
+    queryDns(`autodiscover.${domain}`, "AAAA").catch(() => []),
+    ...serviceNames.flatMap((name) => [
+      queryDns(`${name}.${domain}`, "A").catch(() => []),
+      queryDns(`${name}.${domain}`, "AAAA").catch(() => []),
+    ]),
+  ]);
 
   const mx = mxRaw
-    .filter((record) => /^\d+\s+/.test(record))
+    .filter((record) => /^\\d+\\s+/.test(record))
     .map((record) => normalizeMxHost(record));
-  const srvTargets = srvRaw.map((record) => record.split(/\s+/).at(-1) ?? "");
+  const srvTargets = srvRaw.map((record) => record.split(/\\s+/).at(-1) ?? "");
   const signals: string[] = [];
   if (autoDiscoverCname.some((target) => target === "autodiscover.outlook.com" || target.endsWith(".autodiscover.outlook.com"))) {
     signals.push("Microsoft 365 autodiscover CNAME");
@@ -167,7 +178,15 @@ async function lookupMailHost(domain: string): Promise<MailHostResult> {
   const matchingServiceIps = [...mailIps].some((ip) => serviceIps.has(ip));
   if (matchingServiceIps) signals.push("Autoconfig/autodiscover shares mail-server IP");
 
-  return { category: classifyMailHost(mx, signals, matchingServiceIps), mx, signals };
+  const cpanelServiceIps = new Set(cpanelServiceRecords.flat());
+  const matchingCpanelServiceIps = [...mailIps].some((ip) => cpanelServiceIps.has(ip));
+  if (matchingCpanelServiceIps) signals.push("cPanel service hostname shares mail-server IP");
+
+  return {
+    category: classifyMailHost(mx, signals, matchingServiceIps, matchingCpanelServiceIps, domain),
+    mx,
+    signals,
+  };
 }
 
 const STATUS: Record<VerifyStatus, { label: string; className: string }> = {
@@ -307,6 +326,14 @@ function Verify() {
   };
 
   const hostCategoryFor = (email: string) => mailHostResults[getEmailDomain(email)]?.category;
+  const hostCategoryCounts = useMemo(() => {
+    const counts: Record<MailHostCategory, number> = {
+      cpanel: 0, "likely-cpanel": 0, microsoft365: 0,
+      "likely-microsoft365": 0, other: 0, unknown: 0,
+    };
+    for (const result of Object.values(mailHostResults)) counts[result.category] += 1;
+    return counts;
+  }, [mailHostResults]);
 
   const filteredContacts = useMemo(() => list.filter((email) => {
     if (contactFilter === "all") return true;
@@ -587,7 +614,8 @@ function Verify() {
             <Button type="button" variant="outline" disabled={filteredContacts.length === 0} onClick={() => { const csv = toCsv([["Email"], ...filteredContacts.map((email) => [email])]); downloadText(`verifier-contacts-${contactFilter}.csv`, csv); }}>Export filtered CSV</Button>
           </div>
           {hostLookupMessage && <p className="mt-2 text-xs text-muted-foreground" role="status">{hostLookupMessage}</p>}
-          <p className="mt-2 text-xs text-muted-foreground">cPanel detection checks MX provider fingerprints and the official cPanel autodiscover SRV record. It also marks domains as likely cPanel when mail, autoconfig and autodiscover hostnames share an IP; this is a clue, not proof. Microsoft 365 detection checks Exchange Online MX records and official autodiscover CNAME/SRV records as supporting signals for likely Microsoft 365. Unconfirmed DNS results are kept separate from other confirmed mail hosts. Run Classify domains to refresh results. This does not change verification status.</p>
+          {Object.keys(mailHostResults).length > 0 && <p className="mt-2 text-xs text-muted-foreground">Checked {Object.keys(mailHostResults).length.toLocaleString("en-US")} domains: cPanel {hostCategoryCounts.cpanel}, likely cPanel {hostCategoryCounts["likely-cpanel"]}, Microsoft 365 {hostCategoryCounts.microsoft365}, likely Microsoft 365 {hostCategoryCounts["likely-microsoft365"]}, other {hostCategoryCounts.other}, unknown {hostCategoryCounts.unknown}.</p>}
+          <p className="mt-2 text-xs text-muted-foreground">cPanel detection checks known hosting MX fingerprints, cPanel’s official autodiscover SRV record, and whether mail.<domain> shares an IP with cPanel service hostnames such as webmail, cpanel, WHM, cpcontacts or cpcalendars. A shared IP is marked likely cPanel, not confirmed. Microsoft 365 detection checks Exchange Online MX and official autodiscover records. DNS cannot prove that an individual mailbox exists. This classification does not change verification status.</p>
           {filteredContacts.length > 0 && <div className="mt-4 max-h-56 overflow-auto rounded-lg border border-border bg-background p-3"><ul className="space-y-1 font-mono text-xs">{filteredContacts.slice(0, 100).map((email) => <li key={email}>{email}</li>)}</ul>{filteredContacts.length > 100 && <p className="mt-2 text-xs text-muted-foreground">Preview limited to 100 addresses. Export includes all {filteredContacts.length.toLocaleString("en-US")}.</p>}</div>}
         </div>
 

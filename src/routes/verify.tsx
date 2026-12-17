@@ -95,14 +95,6 @@ async function lookupMailHost(domain: string): Promise<MailHostResult> {
   }
 }
 
-function mailHostLabel(category?: MailHostCategory): string {
-  if (category === "cpanel") return "Likely cPanel / hosting";
-  if (category === "microsoft365") return "Microsoft 365";
-  if (category === "other") return "Other mail provider";
-  if (category === "unknown") return "Unknown / no MX";
-  return "Not classified";
-}
-
 const STATUS: Record<VerifyStatus, { label: string; className: string }> = {
   valid: { label: "Valid", className: "bg-success text-background" },
   risky: { label: "Risky", className: "bg-warning text-background" },
@@ -360,8 +352,8 @@ function Verify() {
 
   const downloadCsv = () => {
     if (results.length === 0) return;
-    const header = ["Email", "Status", "Reason", "Mail host"];
-    const rows = results.map((r) => [r.email, r.status, r.reason || "", mailHostLabel(hostCategoryFor(r.email))]);
+    const header = ["Email", "Status", "Reason"];
+    const rows = results.map((r) => [r.email, r.status, r.reason || ""]);
     const csv = toCsv([header, ...rows]);
     downloadText(`email-verification-${new Date().toISOString().slice(0, 10)}.csv`, csv);
   };
@@ -371,8 +363,8 @@ function Verify() {
       toast.info("No valid emails found to download.");
       return;
     }
-    const header = ["Email", "Status", "Reason", "Mail host"];
-    const rows = validResults.map((r) => [r.email, r.status, r.reason || "", mailHostLabel(hostCategoryFor(r.email))]);
+    const header = ["Email", "Status", "Reason"];
+    const rows = validResults.map((r) => [r.email, r.status, r.reason || ""]);
     const csv = toCsv([header, ...rows]);
     downloadText(`valid-emails-${new Date().toISOString().slice(0, 10)}.csv`, csv);
   };
@@ -607,7 +599,6 @@ function Verify() {
                 <tr>
                   <th className="px-4 py-2">Email</th>
                   <th className="px-4 py-2">Status</th>
-                  <th className="px-4 py-2">Mail host</th>
                   <th className="px-4 py-2">Reason</th>
                 </tr>
               </thead>
@@ -620,7 +611,6 @@ function Verify() {
                         {STATUS[r.status].label}
                       </span>
                     </td>
-                    <td className="px-4 py-2 text-muted-foreground">{mailHostLabel(hostCategoryFor(r.email))}</td>
                     <td className="px-4 py-2 text-muted-foreground">{r.reason}</td>
                   </tr>
                 ))}

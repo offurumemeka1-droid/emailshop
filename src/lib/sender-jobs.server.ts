@@ -40,7 +40,7 @@ const LEASE_LOCK_MS = 45_000;
 
 // Keep each HTTP invocation short; the browser requests the next chunk.
 // The existing SEND_BATCH value remains the provider/rate-limit boundary.
-const PROCESS_CHUNK_SIZE = 5;
+const PROCESS_CHUNK_SIZE = 10;
 
 /** Executes one atomic batch of emails for the oldest active sender job. */
 async function processSingleBatch(jobId?: string): Promise<{ active: boolean; doneBatch: boolean; waitingCooldown?: boolean }> {

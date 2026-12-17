@@ -156,9 +156,9 @@ async function lookupMailHost(domain: string): Promise<MailHostResult> {
   ]);
 
   const mx = mxRaw
-    .filter((record) => /^\\d+\\s+/.test(record))
+    .filter((record) => /^\d+\s+/.test(record))
     .map((record) => normalizeMxHost(record));
-  const srvTargets = srvRaw.map((record) => record.split(/\\s+/).at(-1) ?? "");
+  const srvTargets = srvRaw.map((record) => record.split(/\s+/).at(-1) ?? "");
   const signals: string[] = [];
   if (autoDiscoverCname.some((target) => target === "autodiscover.outlook.com" || target.endsWith(".autodiscover.outlook.com"))) {
     signals.push("Microsoft 365 autodiscover CNAME");

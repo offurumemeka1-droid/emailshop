@@ -210,6 +210,7 @@ export const nudgeSenderProcessor = createServerFn({
   )
   .handler(async ({ data }) => {
     return runSenderJobStep({
+      budgetMs: 15_000,
       jobId: data.jobId,
     });
   });

@@ -67,10 +67,41 @@ function normalizeMxHost(value: string): string {
   return value.trim().toLowerCase().replace(/^\d+\s+/, "").replace(/\.$/, "");
 }
 
+function isHostOrSubdomain(host: string, domain: string): boolean {
+  return host === domain || host.endsWith(`.\${domain}`);
+}
+
 function classifyMailHost(mx: string[]): MailHostCategory {
-  if (mx.some((host) => host === "mail.protection.outlook.com" || host.endsWith(".mail.protection.outlook.com"))) return "microsoft365";
-  // Explicit hosting signals only; mail.<domain> alone does not prove cPanel.
-  if (mx.some((host) => host.includes("cpanel") || host === "web-hosting.com" || host.endsWith(".web-hosting.com"))) return "cpanel";
+  // Exchange Online MX destinations use Microsoft-owned protection/EO hostnames.
+  if (mx.some((host) =>
+    isHostOrSubdomain(host, "mail.protection.outlook.com") ||
+    isHostOrSubdomain(host, "mail.eo.outlook.com")
+  )) return "microsoft365";
+
+  // cPanel is not consistently named in MX records. Recognize explicit cPanel
+  // names and common shared-hosting MX domains that provide cPanel mailboxes.
+  const cpanelSignals = [
+    "cpanel.net",
+    "web-hosting.com",
+    "jellyfish.systems",
+    "websitewelcome.com",
+    "hostgator.com",
+    "bluehost.com",
+    "siteground.biz",
+    "dreamhost.com",
+    "hostinger.com",
+    "a2hosting.com",
+    "inmotionhosting.com",
+    "liquidweb.com",
+    "knownhost.com",
+    "hostwinds.com",
+    "greengeeks.net",
+  ];
+  if (mx.some((host) =>
+    host.includes("cpanel") ||
+    cpanelSignals.some((domain) => isHostOrSubdomain(host, domain))
+  )) return "cpanel";
+
   return mx.length > 0 ? "other" : "unknown";
 }
 
@@ -507,7 +538,7 @@ function Verify() {
             <Button type="button" variant="outline" disabled={filteredContacts.length === 0} onClick={() => { const csv = toCsv([["Email"], ...filteredContacts.map((email) => [email])]); downloadText(`verifier-contacts-${contactFilter}.csv`, csv); }}>Export filtered CSV</Button>
           </div>
           {hostLookupMessage && <p className="mt-2 text-xs text-muted-foreground" role="status">{hostLookupMessage}</p>}
-          <p className="mt-2 text-xs text-muted-foreground">cPanel Webmail addresses are identified only when the domain MX records show an explicit cPanel or supported hosting-provider signal. Microsoft 365 custom domains are identified from their MX records; remaining domains are grouped under Other domain email. Run domain classification to update provider results. This does not change verification status.</p>
+          <p className="mt-2 text-xs text-muted-foreground">cPanel Webmail addresses are identified from explicit cPanel or supported cPanel-hosting MX provider signals; domains using generic mail servers may remain under Other until their hosting can be confirmed. Microsoft 365 is identified from Exchange Online MX hostnames. Run Classify domains to refresh provider results. This does not change verification status.</p>
           {filteredContacts.length > 0 && <div className="mt-4 max-h-56 overflow-auto rounded-lg border border-border bg-background p-3"><ul className="space-y-1 font-mono text-xs">{filteredContacts.slice(0, 100).map((email) => <li key={email}>{email}</li>)}</ul>{filteredContacts.length > 100 && <p className="mt-2 text-xs text-muted-foreground">Preview limited to 100 addresses. Export includes all {filteredContacts.length.toLocaleString("en-US")}.</p>}</div>}
         </div>
 

@@ -119,7 +119,7 @@ async function queryDns(domain: string, type: "MX" | "SRV" | "A" | "AAAA"): Prom
   if (data.Status !== 0) return [];
   return (data.Answer ?? [])
     .filter((answer) => typeof answer.data === "string")
-    .map((answer) => answer.data!.trim().toLowerCase().replace(/\\.$/, ""));
+    .map((answer) => answer.data!.trim().toLowerCase().replace(/\.$/, ""));
 }
 
 async function lookupMailHost(domain: string): Promise<MailHostResult> {
@@ -136,9 +136,9 @@ async function lookupMailHost(domain: string): Promise<MailHostResult> {
     ]);
 
   const mx = mxRaw
-    .filter((record) => /^\\d+\\s+/.test(record))
+    .filter((record) => /^\d+\s+/.test(record))
     .map((record) => normalizeMxHost(record));
-  const srvTargets = srvRaw.map((record) => record.split(/\\s+/).at(-1) ?? "");
+  const srvTargets = srvRaw.map((record) => record.split(/\s+/).at(-1) ?? "");
   const signals: string[] = [];
   if (srvTargets.some((target) => target === "cpanelemaildiscovery.cpanel.net")) {
     signals.push("cPanel autodiscover SRV");
@@ -274,7 +274,7 @@ function Verify() {
         const batch = pending.slice(index, index + 4);
         const checked = await Promise.all(batch.map(async (domain) => {
           try { return [domain, await lookupMailHost(domain)] as const; }
-          catch { return [domain, { category: "unknown", mx: [] } as MailHostResult] as const; }
+          catch { return [domain, { category: "unknown", mx: [], signals: [] } as MailHostResult] as const; }
         }));
         for (const [domain, result] of checked) { next[domain] = result; done += 1; }
         setHostProgress({ done, total: pending.length });

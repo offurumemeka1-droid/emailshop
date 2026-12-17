@@ -1,7 +1,8 @@
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
 import { verifierSupabaseAdmin as supabaseAdmin } from "./verifier-db.server";
-import { runVerifierJobStep, type VerifierJobRow } from "./verifier-jobs.server";
+import { runVerifierJobStep } from "./verifier-jobs.server";
+import type { VerifierJobRow } from "./verifier-db.server";
 import { verifyEmailList } from "./verify.server";
 import { ensureWorkerActive, syncWorkerSchedule } from "./worker-schedule.server";
 
@@ -42,6 +43,7 @@ export const startVerifierJob = createServerFn({ method: "POST" })
         invalid_count: 0,
         unknown_count: 0,
         results: [],
+        error_message: null,
       })
       .select("id")
       .single();

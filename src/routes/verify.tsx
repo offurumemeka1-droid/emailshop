@@ -54,10 +54,10 @@ const MAX_IMPORT_BYTES = 10 * 1024 * 1024; // 10 MB
 const SHOWN_ROWS = 1000;
 
 
-type MailHostCategory = "cpanel" | "microsoft365" | "other" | "unknown";
-type ContactFilter = "all" | "cpanel" | "microsoft365" | "other";
+type MailHostCategory = "cpanel" | "likely-cpanel" | "microsoft365" | "other" | "unknown";
+type ContactFilter = "all" | "cpanel" | "microsoft365" | "other" | "unknown";
 
-type MailHostResult = { category: MailHostCategory; mx: string[] };
+type MailHostResult = { category: MailHostCategory; mx: string[]; signals: string[] };
 
 function getEmailDomain(email: string): string {
   return email.split("@")[1]?.trim().toLowerCase().replace(/\.$/, "") ?? "";
@@ -71,56 +71,85 @@ function isHostOrSubdomain(host: string, domain: string): boolean {
   return host === domain || host.endsWith("." + domain);
 }
 
-function classifyMailHost(mx: string[]): MailHostCategory {
-  // Exchange Online MX destinations use Microsoft-owned protection/EO hostnames.
+function classifyMailHost(mx: string[], signals: string[], matchingServiceIps: boolean): MailHostCategory {
+  // Exchange Online is identified before generic hosting signals.
   if (mx.some((host) =>
     isHostOrSubdomain(host, "mail.protection.outlook.com") ||
     isHostOrSubdomain(host, "mail.eo.outlook.com")
   )) return "microsoft365";
 
-  // cPanel is not consistently named in MX records. Recognize explicit cPanel
-  // names and common shared-hosting MX domains that provide cPanel mailboxes.
+  // An SRV record pointing to cPanel's official discovery endpoint is a
+  // strong cPanel signal, including domains whose MX hostname is generic.
+  if (signals.includes("cPanel autodiscover SRV")) return "cpanel";
+
   const cpanelSignals = [
-    "cpanel.net",
-    "web-hosting.com",
-    "jellyfish.systems",
-    "websitewelcome.com",
-    "hostgator.com",
-    "bluehost.com",
-    "siteground.biz",
-    "dreamhost.com",
-    "hostinger.com",
-    "a2hosting.com",
-    "inmotionhosting.com",
-    "liquidweb.com",
-    "knownhost.com",
-    "hostwinds.com",
-    "greengeeks.net",
+    "cpanel.net", "web-hosting.com", "jellyfish.systems",
+    "websitewelcome.com", "hostgator.com", "bluehost.com",
+    "siteground.biz", "dreamhost.com", "hostinger.com",
+    "a2hosting.com", "inmotionhosting.com", "liquidweb.com",
+    "knownhost.com", "hostwinds.com", "greengeeks.net",
   ];
   if (mx.some((host) =>
     host.includes("cpanel") ||
     cpanelSignals.some((domain) => isHostOrSubdomain(host, domain))
   )) return "cpanel";
 
+  // Some migrations retain a generic mail.<domain> MX. Matching IPs for
+  // mail, autoconfig and autodiscover are useful evidence, but not proof.
+  if (matchingServiceIps && signals.includes("Autoconfig/autodiscover shares mail-server IP")) {
+    return "likely-cpanel";
+  }
+
   return mx.length > 0 ? "other" : "unknown";
 }
 
+async function queryDns(domain: string, type: "MX" | "SRV" | "A" | "AAAA"): Promise<string[]> {
+  const url = new URL("https://cloudflare-dns.com/dns-query");
+  url.searchParams.set("name", domain);
+  url.searchParams.set("type", type);
+  const response = await fetch(url, {
+    headers: { accept: "application/dns-json" },
+    signal: AbortSignal.timeout(7000),
+  });
+  if (!response.ok) throw new Error("DNS lookup failed");
+  const data = (await response.json()) as {
+    Status?: number;
+    Answer?: Array<{ type?: number; data?: string }>;
+  };
+  if (data.Status !== 0) return [];
+  return (data.Answer ?? [])
+    .filter((answer) => typeof answer.data === "string")
+    .map((answer) => answer.data!.trim().toLowerCase().replace(/\\.$/, ""));
+}
+
 async function lookupMailHost(domain: string): Promise<MailHostResult> {
-  const controller = new AbortController();
-  const timeout = window.setTimeout(() => controller.abort(), 8000);
-  try {
-    const url = new URL("https://cloudflare-dns.com/dns-query");
-    url.searchParams.set("name", domain);
-    url.searchParams.set("type", "MX");
-    const response = await fetch(url, { headers: { accept: "application/dns-json" }, signal: controller.signal });
-    if (!response.ok) throw new Error("DNS lookup failed");
-    const data = (await response.json()) as { Status?: number; Answer?: Array<{ type?: number; data?: string }> };
-    if (data.Status !== 0) return { category: "unknown", mx: [] };
-    const mx = (data.Answer ?? []).filter((a) => a.type === 15 && typeof a.data === "string").map((a) => normalizeMxHost(a.data!));
-    return { category: classifyMailHost(mx), mx };
-  } finally {
-    window.clearTimeout(timeout);
+  const [mxRaw, srvRaw, mailA, mailAAAA, autoConfigA, autoConfigAAAA, autoDiscoverA, autoDiscoverAAAA] =
+    await Promise.all([
+      queryDns(domain, "MX"),
+      queryDns(`_autodiscover._tcp.${domain}`, "SRV").catch(() => []),
+      queryDns(`mail.${domain}`, "A").catch(() => []),
+      queryDns(`mail.${domain}`, "AAAA").catch(() => []),
+      queryDns(`autoconfig.${domain}`, "A").catch(() => []),
+      queryDns(`autoconfig.${domain}`, "AAAA").catch(() => []),
+      queryDns(`autodiscover.${domain}`, "A").catch(() => []),
+      queryDns(`autodiscover.${domain}`, "AAAA").catch(() => []),
+    ]);
+
+  const mx = mxRaw
+    .filter((record) => /^\\d+\\s+/.test(record))
+    .map((record) => normalizeMxHost(record));
+  const srvTargets = srvRaw.map((record) => record.split(/\\s+/).at(-1) ?? "");
+  const signals: string[] = [];
+  if (srvTargets.some((target) => target === "cpanelemaildiscovery.cpanel.net")) {
+    signals.push("cPanel autodiscover SRV");
   }
+
+  const serviceIps = new Set([...autoConfigA, ...autoConfigAAAA, ...autoDiscoverA, ...autoDiscoverAAAA]);
+  const mailIps = new Set([...mailA, ...mailAAAA]);
+  const matchingServiceIps = [...mailIps].some((ip) => serviceIps.has(ip));
+  if (matchingServiceIps) signals.push("Autoconfig/autodiscover shares mail-server IP");
+
+  return { category: classifyMailHost(mx, signals, matchingServiceIps), mx, signals };
 }
 
 const STATUS: Record<VerifyStatus, { label: string; className: string }> = {
@@ -264,9 +293,10 @@ function Verify() {
   const filteredContacts = useMemo(() => list.filter((email) => {
     if (contactFilter === "all") return true;
     const category = hostCategoryFor(email);
-    if (contactFilter === "cpanel") return category === "cpanel";
+    if (contactFilter === "cpanel") return category === "cpanel" || category === "likely-cpanel";
     if (contactFilter === "microsoft365") return category === "microsoft365";
-    return category !== "cpanel" && category !== "microsoft365";
+    if (contactFilter === "unknown") return category === "unknown";
+    return category === "other";
   }), [list, contactFilter, mailHostResults]);
 
   const importFile = async (file: File) => {
@@ -526,9 +556,10 @@ function Verify() {
               <label htmlFor="verifier-show-contacts" className="mb-1.5 block text-sm font-semibold">Show contacts</label>
               <select id="verifier-show-contacts" value={contactFilter} onChange={(e) => setContactFilter(e.target.value as ContactFilter)} className="h-11 w-full rounded-lg border border-input bg-background px-3 text-sm">
                 <option value="all">All email addresses</option>
-                <option value="cpanel">cPanel Webmail addresses</option>
+                <option value="cpanel">cPanel Webmail (confirmed + likely)</option>
                 <option value="microsoft365">Microsoft 365 addresses</option>
-                <option value="other">Other domain email</option>
+                <option value="other">Other confirmed mail hosts</option>
+                <option value="unknown">Unconfirmed / DNS unavailable</option>
               </select>
             </div>
             <Button type="button" variant="outline" disabled={isClassifyingHosts || uniqueDomains.length === 0} onClick={() => void classifyInputDomains()}>{isClassifyingHosts ? `Classifying… ${hostProgress.done}/${hostProgress.total}` : "Classify domains"}</Button>
@@ -538,7 +569,7 @@ function Verify() {
             <Button type="button" variant="outline" disabled={filteredContacts.length === 0} onClick={() => { const csv = toCsv([["Email"], ...filteredContacts.map((email) => [email])]); downloadText(`verifier-contacts-${contactFilter}.csv`, csv); }}>Export filtered CSV</Button>
           </div>
           {hostLookupMessage && <p className="mt-2 text-xs text-muted-foreground" role="status">{hostLookupMessage}</p>}
-          <p className="mt-2 text-xs text-muted-foreground">cPanel Webmail addresses are identified from explicit cPanel or supported cPanel-hosting MX provider signals; domains using generic mail servers may remain under Other until their hosting can be confirmed. Microsoft 365 is identified from Exchange Online MX hostnames. Run Classify domains to refresh provider results. This does not change verification status.</p>
+          <p className="mt-2 text-xs text-muted-foreground">cPanel detection checks MX provider fingerprints and the official cPanel autodiscover SRV record. It also marks domains as likely cPanel when mail, autoconfig and autodiscover hostnames share an IP; this is a clue, not proof. Microsoft 365 is identified from Exchange Online MX hostnames. Unconfirmed DNS results are kept separate from other confirmed mail hosts. Run Classify domains to refresh results. This does not change verification status.</p>
           {filteredContacts.length > 0 && <div className="mt-4 max-h-56 overflow-auto rounded-lg border border-border bg-background p-3"><ul className="space-y-1 font-mono text-xs">{filteredContacts.slice(0, 100).map((email) => <li key={email}>{email}</li>)}</ul>{filteredContacts.length > 100 && <p className="mt-2 text-xs text-muted-foreground">Preview limited to 100 addresses. Export includes all {filteredContacts.length.toLocaleString("en-US")}.</p>}</div>}
         </div>
 

@@ -13,10 +13,7 @@ import {
 
 import { sendLetters } from "./smtp.server";
 import { runSenderJobStep } from "./sender-jobs.server";
-import {
-  ensureWorkerActive,
-  syncWorkerSchedule,
-} from "./worker-schedule.server";
+import { syncWorkerSchedule } from "./worker-schedule.server";
 
 const batchInput = z.object({
   smtp: smtpSchema,
@@ -153,27 +150,35 @@ export const startSenderJob = createServerFn({
       );
     }
 
-    // Activate background worker.
+    // Process the first batch during this request. The user keeps the page open
+    // and can explicitly continue subsequent batches; no background worker is needed.
     try {
-      await ensureWorkerActive();
-    } catch (workerError) {
-      console.error(
-        "Sender worker activation failed:",
-        workerError,
+      await runSenderJobStep({ budgetMs: 25_000 });
+    } catch (processingError) {
+      console.error("Initial sender execution error:", processingError);
+    }
+
+    const { data: latestJob, error: latestJobError } = await supabaseAdmin
+      .from("sender_jobs")
+      .select("status, next_index, sent_count, failed_count, error_message")
+      .eq("id", job.id)
+      .eq("owner_key", data.ownerKey)
+      .single();
+
+    if (latestJobError || !latestJob) {
+      throw new Error(
+        `Job was created but its sending status could not be read: ${latestJobError?.message ?? "Unknown database error"}`,
       );
     }
 
-    // Start initial processing.
-    void runSenderJobStep({
-      budgetMs: 30000,
-    }).catch((err) => {
-      console.error("Initial sender execution error:", err);
-    });
-
     return {
       jobId: job.id,
-      status: "queued",
+      status: latestJob.status,
       totalRecipients: recipients.length,
+      processedRecipients: latestJob.next_index ?? 0,
+      sentCount: latestJob.sent_count ?? 0,
+      failedCount: latestJob.failed_count ?? 0,
+      errorMessage: latestJob.error_message ?? null,
     };
   });
 

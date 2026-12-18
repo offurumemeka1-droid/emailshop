@@ -7,6 +7,7 @@ import { DEFAULT_BATCH_COOLDOWN_SECONDS, letterSchema, SEND_BATCH, smtpSchema } 
 
 import { sendLetters } from "./smtp.server";
 import { runSenderJobStep } from "./sender-jobs.server";
+import { ensureWorkerActive } from "./worker-schedule.server";
 
 const batchInput = z.object({
   smtp: smtpSchema,
@@ -124,8 +125,10 @@ export const startSenderJob = createServerFn({
       );
     }
 
-    // Return immediately. The open Send page calls nudgeSenderProcessor for this
-    // exact job and keeps processing batches while the user remains on the page.
+    // Activate the persistent cron worker so this job continues when the Send page closes.
+    // The browser nudger remains a responsive fallback, not the background worker itself.
+    await ensureWorkerActive();
+
     return {
       jobId: job.id,
       status: "queued",

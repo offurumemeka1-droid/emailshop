@@ -221,6 +221,8 @@ export async function sendLetters(
   letter: Letter,
   recipients: string[],
   pauseMs: number,
+  onResult?: (result: SendResult, index: number) => Promise<void> | void,
+  options?: { shouldStop?: () => boolean },
 ): Promise<{ results: SendResult[]; error?: string }> {
   let conn: Connection | null = null;
   const helloName = resolveHeloName(s.fromEmail, s.host);
@@ -259,7 +261,9 @@ export async function sendLetters(
   const domain = helloName;
 
   for (const [i, to] of recipients.entries()) {
+    if (options?.shouldStop?.()) break;
     if (i > 0 && pauseMs > 0) await new Promise((r) => setTimeout(r, pauseMs));
+    if (options?.shouldStop?.()) break;
     const values = recipientValues(to, letter.emailUrl);
     try {
       await conn.command(`MAIL FROM:<${s.fromEmail}>`, [250]);
@@ -281,13 +285,20 @@ export async function sendLetters(
         }),
       );
       await conn.command(".", [250]);
-      results.push({ email: to, ok: true });
+      const result = { email: to, ok: true };
+      results.push(result);
+      await onResult?.(result, i);
     } catch (err) {
-      results.push({ email: to, ok: false, error: friendlyError(err) });
+      const result = { email: to, ok: false, error: friendlyError(err) };
+      results.push(result);
+      await onResult?.(result, i);
       if (!(err instanceof SmtpError)) {
-        // the connection itself broke: the rest of this group can't go out
-        for (const rest of recipients.slice(i + 1))
-          results.push({ email: rest, ok: false, error: friendlyError(err) });
+        // The connection itself broke: the rest of this group can't go out.
+        for (const [restIndex, rest] of recipients.slice(i + 1).entries()) {
+          const failed = { email: rest, ok: false, error: friendlyError(err) };
+          results.push(failed);
+          await onResult?.(failed, i + restIndex + 1);
+        }
         break;
       }
     }

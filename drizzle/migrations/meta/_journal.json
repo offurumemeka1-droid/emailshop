@@ -15,6 +15,13 @@
       "when": 1796203124575,
       "tag": "0001_auto_verify_extracted_emails",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1797579000000,
+      "tag": "0002_register_background_worker",
+      "breakpoints": true
     }
   ]
 }

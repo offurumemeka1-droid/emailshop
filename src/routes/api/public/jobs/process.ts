@@ -49,7 +49,7 @@ export const Route = createFileRoute("/api/public/jobs/process")({
         // 5. Self-chaining: if sender is actively sending and NOT waiting for cooldown,
         // trigger the next chunk immediately rather than waiting for the 1-minute cron.
         if (senderActive && !senderWaitingCooldown) {
-          const secret = process.env["LOVABLE_CRON_SECRET"];
+          const secret = process.env["EMAILSHOP_CRON_SECRET"] || process.env["LOVABLE_CRON_SECRET"];
           if (secret) {
             const nextUrl = new URL("/api/public/jobs/process", request.url).href;
             void fetch(nextUrl, {

@@ -1,6 +1,7 @@
-import { senderSupabaseAdmin as supabaseAdmin } from "./sender-db.server";
+import { supabaseAdmin } from "@/integrations/supabase/client.server";
 import { DEFAULT_BATCH_COOLDOWN_SECONDS, SEND_BATCH, type Letter, type SmtpSettings } from "./mail";
-import { sendLetters } from "./smtp.server";
+import { sendLetters, type SendResult } from "./smtp.server";
+import { syncWorkerSchedule } from "./worker-schedule.server";
 
 export type SenderJobRow = {
   id: string;
@@ -9,7 +10,6 @@ export type SenderJobRow = {
   smtp_host: string;
   smtp_port: number;
   smtp_security: "ssl" | "starttls" | "none";
-  auth_method: "plain" | "login";
   smtp_username: string;
   smtp_password: string | null;
   from_name: string;
@@ -32,29 +32,32 @@ export type SenderJobRow = {
   updated_at: string;
 };
 
-// In-process lock to guard against overlapping invocations on the same server instance
+// In-process lock to guard against overlapping invocations on the same instance
 const activeJobsInFlight = new Set<string>();
 
-// Distributed lease lock: if a job was updated within the last 45s and is actively sending,
-// concurrent workers back off so they do not open conflicting SMTP sessions.
-const LEASE_LOCK_MS = 45_000;
+// Distributed crash lease: if marked running and touched within 25s, concurrent instances back off
+const LEASE_LOCK_MS = 25_000;
 
-// Process up to the provider's 50-recipient per-send boundary per SMTP connection.
-const PROCESS_CHUNK_SIZE = 50;
+// Up to 25 emails per persistent SMTP session within execution budget
+const CHUNK_SIZE = 25;
 
-/** Executes one atomic batch of emails for the oldest active sender job. */
-async function processSingleBatch(
-  jobId?: string,
-): Promise<{ active: boolean; doneBatch: boolean; waitingCooldown?: boolean }> {
-  // Process only the requested job when an ID is supplied; otherwise process the oldest active job.
-  let jobQuery = supabaseAdmin.from("sender_jobs").select("*").in("status", ["queued", "running"]);
-  if (jobId) jobQuery = jobQuery.eq("id", jobId);
-  const { data: job, error } = await jobQuery
+/** Executes one atomic chunk of emails for the oldest active sender job. */
+async function processSingleBatch(stepBudgetMs = 18_000): Promise<{
+  active: boolean;
+  doneBatch: boolean;
+  waitingCooldown?: boolean;
+}> {
+  // 1. Fetch the oldest active job
+  const { data: job, error } = await supabaseAdmin
+    .from("sender_jobs")
+    .select("*")
+    .in("status", ["queued", "running"])
     .order("created_at", { ascending: true })
     .limit(1)
     .maybeSingle();
 
   if (error || !job) {
+    await syncWorkerSchedule();
     return { active: false, doneBatch: false };
   }
 
@@ -62,6 +65,7 @@ async function processSingleBatch(
 
   // Check if stopped or missing credentials
   if (currentJob.status === "stopped") {
+    await syncWorkerSchedule();
     return { active: false, doneBatch: false };
   }
 
@@ -74,7 +78,7 @@ async function processSingleBatch(
         updated_at: new Date().toISOString(),
       })
       .eq("id", currentJob.id);
-
+    await syncWorkerSchedule();
     return { active: false, doneBatch: false };
   }
 
@@ -85,21 +89,19 @@ async function processSingleBatch(
 
   const startIdx = currentJob.next_index;
 
-  // Enforce at least 1 minute after each 50 attempted recipients.
-  const cooldownSeconds = Math.max(
-    DEFAULT_BATCH_COOLDOWN_SECONDS,
-    currentJob.batch_cooldown_seconds ?? DEFAULT_BATCH_COOLDOWN_SECONDS,
-  );
-  if (startIdx > 0 && startIdx % SEND_BATCH === 0 && cooldownSeconds > 0 && currentJob.updated_at) {
+  // Batch cooldown check: after every 50 emails, pause for the cooldown duration
+  const cooldownSeconds = currentJob.batch_cooldown_seconds ?? DEFAULT_BATCH_COOLDOWN_SECONDS;
+  const isAtBatchBoundary = startIdx > 0 && startIdx % SEND_BATCH === 0;
+
+  if (isAtBatchBoundary && cooldownSeconds > 0 && currentJob.updated_at) {
     const elapsedMs = Date.now() - new Date(currentJob.updated_at).getTime();
     const cooldownMs = cooldownSeconds * 1000;
     if (elapsedMs < cooldownMs) {
-      // Cooldown still active: back off and wait for next tick/schedule run
       return { active: true, doneBatch: false, waitingCooldown: true };
     }
   }
 
-  // Distributed lease check: if running and updated recently, another worker is actively sending
+  // Distributed lease check: only back off if another worker instance is actively mid-send
   if (currentJob.status === "running") {
     const elapsedMs = Date.now() - new Date(currentJob.updated_at).getTime();
     if (elapsedMs < LEASE_LOCK_MS) {
@@ -117,11 +119,19 @@ async function processSingleBatch(
         updated_at: new Date().toISOString(),
       })
       .eq("id", currentJob.id);
-
+    await syncWorkerSchedule();
     return { active: false, doneBatch: true };
   }
 
-  const batch = currentJob.recipients.slice(startIdx, startIdx + PROCESS_CHUNK_SIZE);
+  // Calculate boundary for the current 50-email group
+  const groupEnd = Math.min(
+    currentJob.recipients.length,
+    startIdx + (SEND_BATCH - (startIdx % SEND_BATCH)),
+  );
+
+  const chunkEnd = Math.min(groupEnd, startIdx + CHUNK_SIZE);
+  const batch = currentJob.recipients.slice(startIdx, chunkEnd);
+
   if (batch.length === 0) {
     await supabaseAdmin
       .from("sender_jobs")
@@ -131,11 +141,11 @@ async function processSingleBatch(
         updated_at: new Date().toISOString(),
       })
       .eq("id", currentJob.id);
-
+    await syncWorkerSchedule();
     return { active: false, doneBatch: true };
   }
 
-  // Renew lease lock at current index so concurrent workers see this job as occupied
+  // Renew lease lock at current index
   const { data: claimed, error: claimError } = await supabaseAdmin
     .from("sender_jobs")
     .update({
@@ -158,7 +168,7 @@ async function processSingleBatch(
       host: currentJob.smtp_host,
       port: currentJob.smtp_port,
       security: currentJob.smtp_security,
-      authMethod: currentJob.auth_method || "plain",
+      authMethod: (currentJob as any).auth_method || "plain",
       username: currentJob.smtp_username,
       password: currentJob.smtp_password,
       fromName: currentJob.from_name,
@@ -173,104 +183,117 @@ async function processSingleBatch(
       emailUrl: currentJob.email_url,
     };
 
-    // Send batch over SMTP connection
-    const batchResult = await sendLetters(smtp, letter, batch, currentJob.pause_ms);
-    const outcomes = batchResult.error
-      ? batch.map((email) => ({
-          email,
-          ok: false,
-          error: batchResult.error ?? "Connection failed.",
-        }))
-      : batchResult.results;
+    const existingOutcomes = (currentJob.outcomes as Array<{ email: string; ok: boolean; error?: string }>) || [];
+    let runningNextIndex = startIdx;
+    let runningSentCount = currentJob.sent_count;
+    let runningFailedCount = currentJob.failed_count;
+    const runningNewOutcomes: SendResult[] = [];
 
-    const newlySent = outcomes.filter((o) => o.ok).length;
-    const newlyFailed = outcomes.length - newlySent;
-    const newIndex = startIdx + outcomes.length;
-    const isFinished = newIndex >= currentJob.recipients.length || Boolean(batchResult.error);
+    const deadline = Date.now() + stepBudgetMs;
 
-    // Fetch refreshed row to append outcomes cleanly
-    const { data: refreshedJob } = await supabaseAdmin
-      .from("sender_jobs")
-      .select("outcomes, sent_count, failed_count, status")
-      .eq("id", currentJob.id)
-      .single();
+    // Send chunk with batched commits to reduce network roundtrips
+    const batchResult = await sendLetters(
+      smtp,
+      letter,
+      batch,
+      currentJob.pause_ms,
+      async (res, idx) => {
+        runningNextIndex = startIdx + idx + 1;
+        if (res.ok) runningSentCount++;
+        else runningFailedCount++;
+        runningNewOutcomes.push(res);
 
-    if (!refreshedJob || refreshedJob.status === "stopped") {
+        const isFinishedNow = runningNextIndex >= currentJob.recipients.length;
+        const isBatchEnd = idx === batch.length - 1;
+        const isFlushInterval = (idx + 1) % 5 === 0;
+
+        if (isFinishedNow || isBatchEnd || isFlushInterval) {
+          await supabaseAdmin
+            .from("sender_jobs")
+            .update({
+              next_index: runningNextIndex,
+              sent_count: runningSentCount,
+              failed_count: runningFailedCount,
+              outcomes: [...existingOutcomes, ...runningNewOutcomes],
+              status: isFinishedNow ? "finished" : "running",
+              smtp_password: isFinishedNow ? null : currentJob.smtp_password,
+              updated_at: new Date().toISOString(),
+            })
+            .eq("id", currentJob.id);
+        }
+      },
+      {
+        shouldStop: () => Date.now() >= deadline - 2500,
+      },
+    );
+
+    const isDoneJob = runningNextIndex >= currentJob.recipients.length || Boolean(batchResult.error);
+
+    if (isDoneJob) {
+      await supabaseAdmin
+        .from("sender_jobs")
+        .update({
+          status: batchResult.error ? "failed" : "finished",
+          error_message: batchResult.error ?? null,
+          smtp_password: null,
+          updated_at: new Date().toISOString(),
+        })
+        .eq("id", currentJob.id);
+
+      await syncWorkerSchedule();
       return { active: false, doneBatch: true };
     }
 
-    const existingOutcomes =
-      (refreshedJob?.outcomes as Array<{ email: string; ok: boolean; error?: string }>) || [];
-    const updatedOutcomes = [...existingOutcomes, ...outcomes];
-    const updatedSent = (refreshedJob?.sent_count ?? 0) + newlySent;
-    const updatedFailed = (refreshedJob?.failed_count ?? 0) + newlyFailed;
+    const reachedCooldown = runningNextIndex > 0 && runningNextIndex % SEND_BATCH === 0;
 
-    // Atomically commit progress, outcomes, and next_index together
+    // Reset status to "queued" so the next chunk or worker iteration is not blocked by the lease lock
     await supabaseAdmin
       .from("sender_jobs")
       .update({
-        next_index: newIndex,
-        sent_count: updatedSent,
-        failed_count: updatedFailed,
-        outcomes: updatedOutcomes,
-        status: isFinished ? (batchResult.error ? "failed" : "finished") : "queued",
-        error_message: batchResult.error ?? null,
-        smtp_password: isFinished ? null : currentJob.smtp_password,
+        next_index: runningNextIndex,
+        sent_count: runningSentCount,
+        failed_count: runningFailedCount,
+        outcomes: [...existingOutcomes, ...runningNewOutcomes],
+        status: "queued",
         updated_at: new Date().toISOString(),
       })
       .eq("id", currentJob.id);
 
-    return { active: !isFinished, doneBatch: true };
+    return {
+      active: true,
+      doneBatch: runningNewOutcomes.length > 0,
+      waitingCooldown: reachedCooldown,
+    };
   } catch (err) {
-    console.error("Sender batch execution caught error:", err);
-    const failError = err instanceof Error ? err.message : "SMTP send error occurred.";
-    const fallbackOutcomes = batch.map((email) => ({ email, ok: false, error: failError }));
-    const newIndex = startIdx + batch.length;
-    const isFinished = newIndex >= currentJob.recipients.length;
-
-    const { data: refreshedJob } = await supabaseAdmin
-      .from("sender_jobs")
-      .select("outcomes, sent_count, failed_count")
-      .eq("id", currentJob.id)
-      .maybeSingle();
-
-    const existingOutcomes =
-      (refreshedJob?.outcomes as Array<{ email: string; ok: boolean; error?: string }>) || [];
-
-    await supabaseAdmin
-      .from("sender_jobs")
-      .update({
-        next_index: newIndex,
-        failed_count: (refreshedJob?.failed_count ?? 0) + batch.length,
-        outcomes: [...existingOutcomes, ...fallbackOutcomes],
-        status: isFinished ? "finished" : "queued",
-        error_message: failError,
-        updated_at: new Date().toISOString(),
-      })
-      .eq("id", currentJob.id);
-
-    return { active: !isFinished, doneBatch: true };
+    console.error("Sender chunk execution error:", err);
+    return { active: true, doneBatch: false };
   } finally {
     activeJobsInFlight.delete(currentJob.id);
   }
 }
 
 /**
- * Process successive chunks in one foreground-triggered request, up to the
- * requested time budget. The browser still nudges the job; no background worker
- * is introduced. A single chunk is allowed to finish before the budget is checked.
+ * Runs sender work within the specified time budget.
+ * Loops chunks while budget permits, stopping immediately when a 50-email cooldown boundary is reached.
  */
-export async function runSenderJobStep(opts?: {
-  jobId?: string;
-  budgetMs?: number;
-}): Promise<{ active: boolean; doneBatch: boolean }> {
-  const budgetMs = Math.max(1_000, Math.min(opts?.budgetMs ?? 15_000, 20_000));
+export async function runSenderJobStep(opts?: { budgetMs?: number }): Promise<{
+  active: boolean;
+  doneBatch: boolean;
+  waitingCooldown?: boolean;
+}> {
+  const budgetMs = opts?.budgetMs ?? 18_000;
   const deadline = Date.now() + budgetMs;
 
-  let result = await processSingleBatch(opts?.jobId);
-  while (result.active && result.doneBatch && Date.now() < deadline) {
-    result = await processSingleBatch(opts?.jobId);
+  let lastResult = await processSingleBatch(Math.min(budgetMs, 16_000));
+
+  while (
+    lastResult.active &&
+    lastResult.doneBatch &&
+    !lastResult.waitingCooldown &&
+    Date.now() < deadline - 3000
+  ) {
+    lastResult = await processSingleBatch(Math.max(4000, deadline - Date.now() - 1000));
   }
 
-  return { active: result.active, doneBatch: result.doneBatch };
+  return lastResult;
 }

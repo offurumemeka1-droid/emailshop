@@ -153,7 +153,11 @@ async function processSingleBatch(stepBudgetMs = 18_000): Promise<{
       updated_at: new Date().toISOString(),
     })
     .eq("id", currentJob.id)
+    .eq("status", currentJob.status)
     .eq("next_index", startIdx)
+    // Compare the exact version we read. This makes the claim a compare-and-swap:
+    // only the first worker can change this row; overlapping cron/self-chain requests lose.
+    .eq("updated_at", currentJob.updated_at)
     .select("id")
     .maybeSingle();
 

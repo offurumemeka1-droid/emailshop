@@ -173,7 +173,7 @@ function SendPage() {
       });
     },
     onSuccess: () => {
-      toast.success("Sending started. Keep this page open while sending continues.");
+      toast.success("Sending started. You can leave this page while the background worker runs.");
       if (ownerKey) queryClient.invalidateQueries({ queryKey: ["sender-job", ownerKey] });
     },
     onError: (err) => {

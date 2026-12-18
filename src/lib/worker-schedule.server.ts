@@ -41,7 +41,10 @@ export async function syncWorkerSchedule(): Promise<boolean> {
 
     const isAnyActive = (extractionCount ?? 0) > 0 || senderCount > 0 || verifierCount > 0;
 
-    await supabaseAdmin.rpc("set_extraction_worker", { p_active: isAnyActive });
+    const { error: scheduleError } = await supabaseAdmin.rpc("set_extraction_worker", {
+      p_active: isAnyActive,
+    });
+    if (scheduleError) throw scheduleError;
     return isAnyActive;
   } catch (err) {
     console.error("Failed to sync background worker schedule:", err);
@@ -51,9 +54,9 @@ export async function syncWorkerSchedule(): Promise<boolean> {
 
 /** Immediately wakes the background worker schedule. */
 export async function ensureWorkerActive(): Promise<void> {
-  try {
-    await supabaseAdmin.rpc("set_extraction_worker", { p_active: true });
-  } catch (err) {
-    console.error("Failed to wake background worker:", err);
+  const { error } = await supabaseAdmin.rpc("set_extraction_worker", { p_active: true });
+  if (error) {
+    console.error("Failed to wake background worker:", error);
+    throw new Error(`Background worker could not be activated: ${error.message}`);
   }
 }

@@ -111,16 +111,18 @@ function escapeHtml(s: string): string {
 /** Readable plain-text version of an HTML letter, sent alongside it for mail apps that don't show HTML. */
 export function htmlToText(html: string): string {
   return html
-    .replace(/<(script|style|head)[\s\S]*?<\/\1>/gi, "")
+    .replace(/<!--[\\s\\S]*?-->/g, "")
+    .replace(/<!doctype[^>]*>/gi, "")
+    .replace(/<(script|style|head)[\\s\\S]*?<\\/\\1>/gi, "")
     .replace(
-      /<a\s[^>]*href=["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi,
+      /<a\\s[^>]*href=["']([^"']+)["'][^>]*>([\\s\\S]*?)<\\/a>/gi,
       (_, href: string, label: string) => {
         const text = label.replace(/<[^>]+>/g, "").trim();
         return text && text !== href ? `${text} (${href})` : href;
       },
     )
-    .replace(/<br\s*\/?>/gi, "\n")
-    .replace(/<\/(p|div|h[1-6]|li|tr|table|blockquote)>/gi, "\n\n")
+    .replace(/<br\\s*\\/?>/gi, "\\n")
+    .replace(/<\\/(p|div|h[1-6]|li|tr|table|blockquote)>/gi, "\\n\\n")
     .replace(/<li[^>]*>/gi, "- ")
     .replace(/<[^>]+>/g, "")
     .replace(/&nbsp;/gi, " ")
@@ -129,8 +131,10 @@ export function htmlToText(html: string): string {
     .replace(/&gt;/gi, ">")
     .replace(/&quot;/gi, '"')
     .replace(/&#39;/gi, "'")
-    .replace(/[ \t]+\n/g, "\n")
-    .replace(/\n{3,}/g, "\n\n")
+    .replace(/&#(\\d+);/g, (_, code: string) => String.fromCodePoint(Number(code)))
+    .replace(/&#x([\\da-f]+);/gi, (_, code: string) => String.fromCodePoint(parseInt(code, 16)))
+    .replace(/[ \\t]+\\n/g, "\\n")
+    .replace(/\\n{3,}/g, "\\n\\n")
     .trim();
 }
 
@@ -240,7 +244,18 @@ export type MimeInput = {
  */
 export function buildMime(m: MimeInput): string {
   const hasHtml = m.html.trim() !== "";
-  const text = (m.text ?? "").trim() !== "" ? (m.text ?? "") : htmlToText(m.html);
+  const suppliedText = (m.text ?? "").trim();
+  // Some editors save the HTML source in the plain-text field. Never expose that source
+  // as the text/plain MIME alternative, because webmail clients quote that part on Reply.
+  const textLooksLikeHtml =
+    /<!doctype\\s+html|<html(?:\\s|>)|<head(?:\\s|>)|<body(?:\\s|>)|<(?:table|div|p|section|style|script)(?:\\s|>)/i.test(
+      suppliedText,
+    );
+  const text = suppliedText
+    ? textLooksLikeHtml
+      ? htmlToText(suppliedText)
+      : suppliedText
+    : htmlToText(m.html);
   const headers = [
     `From: ${address(m.fromEmail, m.fromName)}`,
     `To: <${m.to}>`,

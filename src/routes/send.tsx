@@ -1,41 +1,39 @@
-import { useEffect, useId, useRef, useState } from "react";
 import { createFileRoute } from "@tanstack/react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useServerFn } from "@tanstack/react-start";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
-import { downloadText } from "@/lib/download";
-import { emailsFromCsv, isValidEmailSyntax, parseEmailList, toCsv } from "@/lib/emails";
-import { useOwnerKey } from "@/hooks/use-owner-key";
+import { Input } from "@/components/ui/input";
+import { downloadText, toCsv } from "@/lib/download";
+import { isBlockedProvider, parseEmailList } from "@/lib/emails";
 import {
   BATCH_COOLDOWN_CHOICES,
   DEFAULT_BATCH_COOLDOWN_SECONDS,
   EMPTY_SMTP,
-  fillPlaceholders,
-  letterSchema,
   PAUSE_CHOICES,
   PORT_FOR,
-  recipientValues,
+  REPLACEMENTS,
   SENDER_LIMIT,
-  smtpSchema,
+  fillPlaceholders,
+  recipientValues,
   type Letter,
   type SmtpSettings,
 } from "@/lib/mail";
+import { getOwnerKey } from "@/lib/runs";
+import {
+  loadLetterDraft,
+  loadSmtpDraft,
+  saveLetterDraft,
+  saveSmtpDraft,
+} from "@/lib/sender-settings";
 import {
   clearSenderJob,
-  getActiveSenderJob,
-  nudgeSenderProcessor,
-  sendLetterBatch,
+  getSenderJob,
+  nudgeSenderJob,
+  sendBatch,
   startSenderJob,
   stopSenderJob,
 } from "@/lib/sender.functions";
-import {
-  readDraft,
-  readSmtp,
-  readVerifiedRecipients,
-  writeDraft,
-  writeSmtp,
-} from "@/lib/sender-settings";
 
 export const Route = createFileRoute("/send")({
   component: SendPage,
@@ -44,312 +42,321 @@ export const Route = createFileRoute("/send")({
       { title: "Sender · Email Shop" },
       {
         name: "description",
-        content: "Send HTML or plain-text letters with your own SMTP server.",
+        content: "Send personalized HTML or plain-text letters using your own SMTP server.",
       },
     ],
   }),
 });
 
-const MAX_IMPORT_BYTES = 10 * 1024 * 1024; // 10 MB
-
 function SendPage() {
   const queryClient = useQueryClient();
+  const ownerKey = useMemo(() => getOwnerKey(), []);
+
+  // Settings & drafts kept in browser storage
+  const [smtp, setSmtp] = useState<SmtpSettings>(() => loadSmtpDraft() ?? EMPTY_SMTP);
+  const [letter, setLetter] = useState<Letter>(
+    () => loadLetterDraft() ?? { subject: "", html: "", text: "", emailUrl: "" },
+  );
+  const [portInput, setPortInput] = useState<string>(() => String(smtp.port));
+  const [rawRecipients, setRawRecipients] = useState("");
+  const [testRecipient, setTestRecipient] = useState("");
   const fileInputRef = useRef<HTMLInputElement>(null);
-  const ownerKey = useOwnerKey();
-
-  const [smtp, setSmtp] = useState<SmtpSettings>(() => readSmtp() ?? EMPTY_SMTP);
-  const [portInput, setPortInput] = useState<string>(() => String(smtp.port || 587));
-
-  const savedDraft = readDraft();
-  const [letter, setLetter] = useState<Letter>(() => ({
-    subject: savedDraft?.subject ?? "",
-    html: savedDraft?.html ?? "",
-    text: savedDraft?.text ?? "",
-    emailUrl: savedDraft?.emailUrl ?? "",
-  }));
-  const [recipientsText, setRecipientsText] = useState<string>(() => savedDraft?.recipients ?? "");
 
   // Avoid an unnecessary per-recipient delay; batch pacing remains enforced server-side.
   const [pauseSeconds, setPauseSeconds] = useState<(typeof PAUSE_CHOICES)[number]>(0);
 
-  // Default cooldown between 50-email batches: 1 minute (60 seconds)
+  // Default cooldown between 100-email batches: 1 minute (60 seconds)
   const [batchCooldownSeconds, setBatchCooldownSeconds] = useState<number>(
     DEFAULT_BATCH_COOLDOWN_SECONDS,
   );
 
-  const [testRecipient, setTestRecipient] = useState("");
-  const [showPreview, setShowPreview] = useState(false);
-  const [sendingTest, setSendingTest] = useState(false);
+  // Auto-save settings to local storage as you type
+  useEffect(() => saveSmtpDraft(smtp), [smtp]);
+  useEffect(() => saveLetterDraft(letter), [letter]);
 
-  // Countdown timer clock
-  const [now, setNow] = useState(Date.now());
+  // Keep portInput aligned if security option changes port
   useEffect(() => {
-    const timer = setInterval(() => setNow(Date.now()), 1000);
-    return () => clearInterval(timer);
-  }, []);
+    setPortInput(String(smtp.port));
+  }, [smtp.port]);
 
-  // Server functions
-  const sendBatch = useServerFn(sendLetterBatch);
-  const startJob = useServerFn(startSenderJob);
-  const stopJob = useServerFn(stopSenderJob);
-  const clearJob = useServerFn(clearSenderJob);
-  const nudge = useServerFn(nudgeSenderProcessor);
-  const getActiveJob = useServerFn(getActiveSenderJob);
-
-  // Poll background job
+  // Poll for background sender job owned by this browser
   const { data: activeJob } = useQuery({
-    queryKey: ["sender-job", ownerKey],
-    queryFn: () => (ownerKey ? getActiveJob({ data: { ownerKey } }) : null),
-    enabled: Boolean(ownerKey),
+    queryKey: ["senderJob", ownerKey],
+    queryFn: () => getSenderJob({ data: { ownerKey } }),
     refetchInterval: (query) => {
       const status = query.state.data?.status;
-      return status === "queued" || status === "running" ? 1000 : false;
+      return status === "queued" || status === "running" ? 1500 : false;
     },
   });
 
-  const isBackgroundBusy = activeJob?.status === "queued" || activeJob?.status === "running";
-  const isBusy = sendingTest || isBackgroundBusy;
-
-  // Background processor nudger (runs sequentially)
+  // Background nudger: gently step the job while the page is open
   useEffect(() => {
-    const jobId = activeJob?.id ?? "";
-    if (!isBackgroundBusy || !ownerKey || !jobId) return;
+    if (!activeJob || (activeJob.status !== "queued" && activeJob.status !== "running")) return;
     let cancelled = false;
-    let timer: ReturnType<typeof setTimeout>;
+    let timer: ReturnType<typeof setTimeout> | null = null;
 
-    async function tick() {
+    const tick = async () => {
       try {
-        await nudge({ data: { jobId } });
-        if (!cancelled && ownerKey) {
-          queryClient.invalidateQueries({ queryKey: ["sender-job", ownerKey] });
-        }
+        await nudgeSenderJob({ data: { jobId: activeJob.id } });
       } catch {
-        // Network or server retry on next tick
+        // network hiccup, ignore
+      } finally {
+        if (!cancelled) {
+          queryClient.invalidateQueries({ queryKey: ["senderJob", ownerKey] });
+          timer = setTimeout(tick, 1000);
+        }
       }
-      if (!cancelled) {
-        timer = setTimeout(tick, 1000);
-      }
-    }
+    };
 
-    timer = setTimeout(tick, 1000);
+    timer = setTimeout(tick, 500);
+
     return () => {
       cancelled = true;
-      clearTimeout(timer);
+      if (timer) clearTimeout(timer);
     };
-  }, [isBackgroundBusy, activeJob?.id, ownerKey, nudge, queryClient]);
+  }, [activeJob?.id, activeJob?.status, ownerKey, queryClient]);
 
-  // Persist settings and draft to local storage
-  useEffect(() => {
-    writeSmtp(smtp);
-  }, [smtp]);
-
-  useEffect(() => {
-    writeDraft({
-      subject: letter.subject,
-      html: letter.html,
-      text: letter.text,
-      emailUrl: letter.emailUrl,
-      recipients: recipientsText,
-    });
-  }, [letter, recipientsText]);
-
-  const recipients = parseEmailList(recipientsText);
-
+  // Start background job mutation
   const startMutation = useMutation({
-    mutationFn: async () => {
-      if (!ownerKey) throw new Error("Loading session key, please try again in a moment.");
-      const validSmtp = smtpSchema.parse(smtp);
-      const validLetter = letterSchema.parse(letter);
-      if (recipients.length === 0) throw new Error("Add at least one recipient.");
-      return startJob({
+    mutationFn: async (recipients: string[]) => {
+      return startSenderJob({
         data: {
           ownerKey,
-          smtp: validSmtp,
-          letter: validLetter,
-          recipients: recipients.slice(0, SENDER_LIMIT),
+          smtp,
+          letter,
           pauseMs: Math.round(pauseSeconds * 1000),
           batchCooldownSeconds,
+          recipients,
         },
       });
     },
-    onSuccess: () => {
-      toast.success("Sending started. You can leave this page while the background worker runs.");
-      if (ownerKey) queryClient.invalidateQueries({ queryKey: ["sender-job", ownerKey] });
+    onSuccess: (result) => {
+      if (result.error) {
+        toast.error(result.error);
+        return;
+      }
+      toast.success("Background sending started. You can safely close or leave this page.");
+      queryClient.invalidateQueries({ queryKey: ["senderJob", ownerKey] });
     },
     onError: (err) => {
-      toast.error(err instanceof Error ? err.message : "Couldn't start sending.");
+      toast.error(err instanceof Error ? err.message : "Failed to start background sender.");
     },
   });
 
+  // Stop background job mutation
   const stopMutation = useMutation({
     mutationFn: async () => {
-      if (!ownerKey || !activeJob?.id) return;
-      return stopJob({ data: { ownerKey, jobId: activeJob.id } });
+      if (!activeJob) return;
+      return stopSenderJob({ data: { jobId: activeJob.id, ownerKey } });
     },
     onSuccess: () => {
       toast.info("Sending stopped.");
-      if (ownerKey) queryClient.invalidateQueries({ queryKey: ["sender-job", ownerKey] });
+      queryClient.invalidateQueries({ queryKey: ["senderJob", ownerKey] });
     },
   });
 
+  // Clear background job mutation
   const clearMutation = useMutation({
     mutationFn: async () => {
-      if (!ownerKey || !activeJob?.id) return;
-      return clearJob({ data: { ownerKey, jobId: activeJob.id } });
+      if (!activeJob) return;
+      return clearSenderJob({ data: { jobId: activeJob.id, ownerKey } });
     },
     onSuccess: () => {
-      if (ownerKey) queryClient.invalidateQueries({ queryKey: ["sender-job", ownerKey] });
+      queryClient.invalidateQueries({ queryKey: ["senderJob", ownerKey] });
     },
   });
 
-  async function handleTestSend() {
-    if (!isValidEmailSyntax(testRecipient)) {
-      toast.error("Enter a valid test recipient email.");
-      return;
-    }
-    const parsedSmtp = smtpSchema.safeParse(smtp);
-    if (!parsedSmtp.success) {
-      toast.error(parsedSmtp.error.issues[0]?.message ?? "Check SMTP settings.");
-      return;
-    }
-    const parsedLetter = letterSchema.safeParse(letter);
-    if (!parsedLetter.success) {
-      toast.error(parsedLetter.error.issues[0]?.message ?? "Write a subject and letter.");
-      return;
-    }
+  // Parse recipient list from textarea
+  const recipients = useMemo(() => {
+    return parseEmailList(rawRecipients).filter((e) => !isBlockedProvider(e));
+  }, [rawRecipients]);
 
-    setSendingTest(true);
+  const isBackgroundBusy =
+    activeJob?.status === "queued" || activeJob?.status === "running";
+  const isBusy = isBackgroundBusy || startMutation.isPending;
+
+  // Single test send
+  const handleTestSend = async () => {
+    if (!testRecipient) return;
+    const clean = testRecipient.trim().toLowerCase();
+    if (!clean.includes("@")) {
+      toast.error("Enter a valid email address for the test send.");
+      return;
+    }
+    toast.loading("Sending test email...", { id: "test-send" });
     try {
       const res = await sendBatch({
         data: {
-          smtp: parsedSmtp.data,
-          letter: parsedLetter.data,
-          recipients: [testRecipient.trim()],
+          smtp,
+          letter,
           pauseMs: 0,
+          recipients: [clean],
         },
       });
       if (res.error) {
-        toast.error(res.error);
+        toast.error(`Test failed: ${res.error}`, { id: "test-send" });
       } else if (res.results[0]?.ok) {
-        toast.success(`Test email sent to ${testRecipient}`);
+        toast.success("Test email sent successfully!", { id: "test-send" });
       } else {
-        toast.error(res.results[0]?.error || "Test send failed.");
+        toast.error(`Test failed: ${res.results[0]?.error ?? "Unknown error"}`, {
+          id: "test-send",
+        });
       }
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Couldn't send test email.");
-    } finally {
-      setSendingTest(false);
+      toast.error(err instanceof Error ? err.message : "Test send failed.", {
+        id: "test-send",
+      });
     }
-  }
+  };
 
-  async function importFile(file: File) {
-    if (file.size > MAX_IMPORT_BYTES) {
-      toast.error("File is larger than 10 MB.");
+  // Start sending button handler
+  const handleStartSending = () => {
+    if (recipients.length === 0) {
+      toast.error("Add at least one recipient email.");
       return;
     }
-    try {
-      const text = await file.text();
-      const imported = emailsFromCsv(text);
-      if (imported.length === 0) {
+    if (!smtp.host || !smtp.fromEmail) {
+      toast.error("Please fill in your SMTP server host and From email.");
+      return;
+    }
+    if (!letter.subject) {
+      toast.error("Please enter an email subject.");
+      return;
+    }
+    if (!letter.html && !letter.text) {
+      toast.error("Please provide HTML or plain-text letter content.");
+      return;
+    }
+    startMutation.mutate(recipients);
+  };
+
+  // Import file (.csv, .txt)
+  const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+
+    if (file.size > 10 * 1024 * 1024) {
+      toast.error("File is too large. Please select a file under 10 MB.");
+      e.target.value = "";
+      return;
+    }
+
+    const reader = new FileReader();
+    reader.onload = () => {
+      const text = String(reader.result ?? "");
+      const parsed = parseEmailList(text).filter((em) => !isBlockedProvider(em));
+      if (parsed.length === 0) {
         toast.error("No valid email addresses found in file.");
         return;
       }
-      const existing = new Set(recipients);
-      const newEmails = imported.filter((e) => !existing.has(e));
+      const existing = new Set(parseEmailList(rawRecipients));
+      const toAdd = parsed.filter((em) => !existing.has(em));
       const spaceLeft = Math.max(0, SENDER_LIMIT - existing.size);
-      const toAdd = newEmails.slice(0, spaceLeft);
+      const added = toAdd.slice(0, spaceLeft);
 
-      if (toAdd.length === 0) {
-        toast.info("All emails in file are already in your recipients list or limit reached.");
-        return;
-      }
+      setRawRecipients((prev) =>
+        prev ? `${prev.trim()}\n${added.join("\n")}` : added.join("\n"),
+      );
 
-      const updated = recipientsText.trim()
-        ? `${recipientsText.trim()}\n${toAdd.join("\n")}`
-        : toAdd.join("\n");
-      setRecipientsText(updated);
-
-      if (newEmails.length > spaceLeft) {
-        toast.warning(
-          `Added ${toAdd.length} emails. Reached maximum capacity of ${SENDER_LIMIT.toLocaleString()}.`,
+      if (toAdd.length > spaceLeft) {
+        toast.info(
+          `Added ${added.length} emails. Reached maximum capacity of ${SENDER_LIMIT.toLocaleString()}.`,
         );
       } else {
-        toast.success(`Imported ${toAdd.length} email addresses.`);
+        toast.success(`Imported ${added.length} new recipients.`);
       }
+    };
+    reader.onerror = () => toast.error("Could not read file.");
+    reader.readAsText(file);
+    e.target.value = "";
+  };
+
+  // Add verified emails from localStorage
+  const handleAddVerified = () => {
+    try {
+      const raw = localStorage.getItem("emailshop_verifier_valid") || "";
+      const valid = parseEmailList(raw).filter((e) => !isBlockedProvider(e));
+      if (valid.length === 0) {
+        toast.info("No verified valid emails found in local storage.");
+        return;
+      }
+      const existing = new Set(parseEmailList(rawRecipients));
+      const toAdd = valid.filter((e) => !existing.has(e));
+      const spaceLeft = Math.max(0, SENDER_LIMIT - existing.size);
+      const added = toAdd.slice(0, spaceLeft);
+
+      setRawRecipients((prev) =>
+        prev ? `${prev.trim()}\n${added.join("\n")}` : added.join("\n"),
+      );
+      toast.success(`Added ${added.length} verified emails.`);
     } catch {
-      toast.error("Failed to read file.");
+      toast.error("Could not read verified emails.");
     }
-  }
+  };
 
-  function addVerifiedEmails() {
-    const verified = readVerifiedRecipients();
-    if (verified.length === 0) {
-      toast.info("No valid emails found in the Verifier yet.");
-      return;
-    }
-    const existing = new Set(recipients);
-    const newEmails = verified.filter((e) => !existing.has(e));
-    const spaceLeft = Math.max(0, SENDER_LIMIT - existing.size);
-    const toAdd = newEmails.slice(0, spaceLeft);
-
-    if (toAdd.length === 0) {
-      toast.info("All verified emails are already in the list.");
-      return;
-    }
-
-    const updated = recipientsText.trim()
-      ? `${recipientsText.trim()}\n${toAdd.join("\n")}`
-      : toAdd.join("\n");
-    setRecipientsText(updated);
-    toast.success(`Added ${toAdd.length} verified emails.`);
-  }
-
-  const previewValues = recipientValues(
-    recipients[0] || testRecipient || "sample@example.com",
-    letter.emailUrl,
+  // Live preview substitutions using the first recipient
+  const previewSample = recipients[0] ?? "contact@acme.com";
+  const previewValues = useMemo(
+    () => recipientValues(previewSample, letter.emailUrl),
+    [previewSample, letter.emailUrl],
   );
-  const previewSubject = fillPlaceholders(letter.subject || "(No subject)", previewValues, false);
-  const previewHtml = fillPlaceholders(
-    letter.html || "<p><i>(No HTML letter written)</i></p>",
-    previewValues,
-    true,
+  const previewSubject = useMemo(
+    () => fillPlaceholders(letter.subject, previewValues, false),
+    [letter.subject, previewValues],
   );
-  const previewText = fillPlaceholders(
-    letter.text || "(Plain text will be automatically generated from HTML)",
-    previewValues,
-    false,
+  const previewHtml = useMemo(
+    () => fillPlaceholders(letter.html, previewValues, false),
+    [letter.html, previewValues],
+  );
+  const previewText = useMemo(
+    () => fillPlaceholders(letter.text, previewValues, false),
+    [letter.text, previewValues],
   );
 
-  const outcomes =
-    (activeJob?.outcomes as { email: string; ok: boolean; error?: string }[] | null) ?? [];
-  const sent = activeJob?.sent_count ?? 0;
+  // Active job statistics
+  const outcomes = activeJob?.outcomes ?? [];
+  const successful = outcomes.filter((o) => o.ok);
   const failed = outcomes.filter((o) => !o.ok);
-  const totalRecipients = activeJob?.total_recipients ?? 0;
-  const totalProcessed = sent + failed.length;
+  const totalProcessed = outcomes.length;
+  const totalRecipients = activeJob?.total_recipients ?? recipients.length;
   const progressPercent =
-    totalRecipients > 0 ? Math.min(100, Math.round((totalProcessed / totalRecipients) * 100)) : 0;
+    totalRecipients > 0 ? Math.round((totalProcessed / totalRecipients) * 100) : 0;
 
-  // Compute cooldown countdown state
+  // Real-time batch cooldown countdown state
+  const [cooldownRemainingSec, setCooldownRemainingSec] = useState<number>(0);
   const jobCooldownSec =
     (activeJob as { batch_cooldown_seconds?: number } | null)?.batch_cooldown_seconds ??
-    DEFAULT_BATCH_COOLDOWN_SECONDS;
-  const nextIdx = (activeJob as { next_index?: number } | null)?.next_index ?? 0;
-  const isBetweenBatches =
-    isBackgroundBusy && nextIdx > 0 && nextIdx < totalRecipients && jobCooldownSec > 0;
+    batchCooldownSeconds;
 
-  const elapsedSinceUpdateSec = activeJob?.updated_at
-    ? Math.floor((now - new Date(activeJob.updated_at).getTime()) / 1000)
-    : 0;
-  const cooldownRemainingSec = Math.max(0, jobCooldownSec - elapsedSinceUpdateSec);
-  const isCurrentlyWaitingCooldown = isBetweenBatches && cooldownRemainingSec > 0;
+  const isAtBatchBoundary =
+    totalProcessed > 0 &&
+    totalProcessed < totalRecipients &&
+    totalProcessed % 100 === 0;
 
+  useEffect(() => {
+    if (!activeJob || !isAtBatchBoundary || activeJob.status !== "queued") {
+      setCooldownRemainingSec(0);
+      return;
+    }
+    const updatedAt = new Date(activeJob.updated_at).getTime();
+    const update = () => {
+      const elapsed = Math.floor((Date.now() - updatedAt) / 1000);
+      const remaining = Math.max(0, jobCooldownSec - elapsed);
+      setCooldownRemainingSec(remaining);
+    };
+    update();
+    const interval = setInterval(update, 1000);
+    return () => clearInterval(interval);
+  }, [activeJob, isAtBatchBoundary, jobCooldownSec]);
+
+  const isCurrentlyWaitingCooldown = isAtBatchBoundary && cooldownRemainingSec > 0;
   const cooldownMins = Math.floor(cooldownRemainingSec / 60);
   const cooldownSecs = cooldownRemainingSec % 60;
   const cooldownTimerText = `${cooldownMins}m ${cooldownSecs.toString().padStart(2, "0")}s`;
 
   // Accurate status title
   const statusTitle = isCurrentlyWaitingCooldown
-    ? `Batch of 50 finished · Next batch in ${cooldownTimerText}`
+    ? `Batch of 100 finished · Next batch in ${cooldownTimerText}`
     : activeJob?.status === "running"
       ? "Sending..."
       : activeJob?.status === "queued"
@@ -363,9 +370,9 @@ function SendPage() {
           : `Stopped (${activeJob?.status})`;
 
   return (
-    <main className="mx-auto max-w-4xl px-4 py-8">
-      <header className="mb-8">
-        <h1 className="text-3xl font-bold tracking-tight">Email Sender</h1>
+    <div className="mx-auto max-w-5xl px-4 py-8">
+      <header className="mb-6">
+        <h1 className="text-2xl font-bold tracking-tight">Email Sender</h1>
         <p className="mt-1 text-sm text-muted-foreground">
           Send HTML or plain-text letters using your own SMTP server.
         </p>
@@ -394,9 +401,9 @@ function SendPage() {
               </div>
               <p className="mt-1 text-xs text-muted-foreground">
                 {isCurrentlyWaitingCooldown
-                  ? `Pausing ${Math.round(jobCooldownSec / 60)} minutes between 50-recipient groups to stay within the configured 500/hour ceiling. Keep this page open while sending continues.`
+                  ? `Pausing ${Math.round(jobCooldownSec / 60)} minutes between 100-recipient groups to stay within the configured 10,000 ceiling. Keep this page open while sending continues.`
                   : isBackgroundBusy
-                    ? "Sending on the server in batches of 50. Keep this tab open while sending continues."
+                    ? "Sending on the server in batches of 100. Keep this tab open while sending continues."
                     : `Finished at ${new Date(activeJob.updated_at).toLocaleTimeString()}`}
               </p>
             </div>
@@ -427,7 +434,7 @@ function SendPage() {
           <div className="mt-4">
             <div className="flex justify-between text-xs text-muted-foreground">
               <span>
-                {totalProcessed} / {totalRecipients} emails processed
+                Processed {totalProcessed} of {totalRecipients}
               </span>
               <span>{progressPercent}%</span>
             </div>
@@ -439,262 +446,263 @@ function SendPage() {
             </div>
           </div>
 
-          <dl className="mt-4 grid grid-cols-3 gap-4 border-t pt-3 text-center sm:text-left">
-            <Count label="Total" value={totalRecipients} />
-            <Count label="Sent" value={sent} />
-            <Count label="Failed" value={failed.length} />
-          </dl>
-
-          {outcomes.length > 0 && (
-            <div className="mt-4 flex gap-2">
-              <Button
-                size="sm"
-                variant="outline"
-                onClick={() =>
-                  downloadText(
-                    "sending-report.csv",
-                    toCsv([
-                      ["Email", "Status", "Error"],
-                      ...outcomes.map((o) => [o.email, o.ok ? "Sent" : "Failed", o.error ?? ""]),
-                    ]),
-                  )
-                }
-              >
-                Download CSV report
-              </Button>
-            </div>
-          )}
+          <div className="mt-3 flex gap-4 text-xs">
+            <span className="text-green-600 font-medium">✓ {successful.length} sent</span>
+            {failed.length > 0 && (
+              <span className="text-destructive font-medium">✗ {failed.length} failed</span>
+            )}
+          </div>
         </section>
       )}
 
-      {/* SMTP configuration */}
+      {/* SMTP Server configuration */}
       <section className="mb-6 rounded-lg border bg-card p-5 shadow-sm">
-        <h2 className="text-lg font-semibold">SMTP Connection</h2>
+        <h2 className="text-base font-semibold">SMTP Server Settings</h2>
+        <p className="mt-0.5 text-xs text-muted-foreground">
+          Settings are saved in your browser and never shared.
+        </p>
+
         <div className="mt-4 grid grid-cols-1 gap-4 sm:grid-cols-2 md:grid-cols-3">
           <div>
-            <Label text="Host" />
+            <label className="text-xs font-medium text-muted-foreground">Host</label>
             <Input
-              value={smtp.host}
+              className="mt-1"
               disabled={isBusy}
+              value={smtp.host}
               placeholder="smtp.example.com"
               onChange={(e) => setSmtp({ ...smtp, host: e.target.value })}
             />
           </div>
+
           <div>
-            <Label text="Port" />
-            <Input
-              type="number"
-              value={portInput}
+            <label className="text-xs font-medium text-muted-foreground">Security</label>
+            <select
+              className="mt-1 flex h-9 w-full rounded-md border border-input bg-transparent px-3 py-1 text-sm shadow-xs focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
               disabled={isBusy}
+              value={smtp.security}
+              onChange={(e) => {
+                const sec = e.target.value as SmtpSettings["security"];
+                setSmtp({ ...smtp, security: sec, port: PORT_FOR[sec] });
+              }}
+            >
+              <option value="starttls">STARTTLS (port 587)</option>
+              <option value="ssl">SSL/TLS (port 465)</option>
+              <option value="none">None (port 2525 / 25)</option>
+            </select>
+          </div>
+
+          <div>
+            <label className="text-xs font-medium text-muted-foreground">Port</label>
+            <Input
+              className="mt-1"
+              disabled={isBusy}
+              value={portInput}
+              placeholder="587"
               onChange={(e) => {
                 const val = e.target.value;
                 setPortInput(val);
-                const num = parseInt(val, 10);
-                if (!isNaN(num) && num > 0 && num <= 65535) {
-                  setSmtp({ ...smtp, port: num });
+                const parsed = parseInt(val, 10);
+                if (!isNaN(parsed) && parsed >= 1 && parsed <= 65535) {
+                  setSmtp({ ...smtp, port: parsed });
                 }
               }}
             />
           </div>
+
           <div>
-            <Label text="Security" />
-            <select
-              className="flex h-9 w-full rounded-md border border-input bg-transparent px-3 py-1 text-sm shadow-xs"
-              value={smtp.security}
-              disabled={isBusy}
-              onChange={(e) => {
-                const security = e.target.value as SmtpSettings["security"];
-                const defaultPort = PORT_FOR[security];
-                setSmtp({ ...smtp, security, port: defaultPort });
-                setPortInput(String(defaultPort));
-              }}
-            >
-              <option value="starttls">STARTTLS (Port 587)</option>
-              <option value="ssl">SSL / TLS (Port 465)</option>
-              <option value="none">None (Port 2525 / 25)</option>
-            </select>
-          </div>
-          <div>
-            <Label text="Username" />
+            <label className="text-xs font-medium text-muted-foreground">Username</label>
             <Input
-              value={smtp.username}
+              className="mt-1"
               disabled={isBusy}
+              value={smtp.username}
               placeholder="user@example.com"
               onChange={(e) => setSmtp({ ...smtp, username: e.target.value })}
             />
           </div>
+
           <div>
-            <Label text="Password" />
+            <label className="text-xs font-medium text-muted-foreground">Password</label>
             <Input
               type="password"
-              value={smtp.password}
+              className="mt-1"
               disabled={isBusy}
+              value={smtp.password}
               placeholder="••••••••"
               onChange={(e) => setSmtp({ ...smtp, password: e.target.value })}
             />
           </div>
+
           <div>
-            <Label text="From Name" />
-            <Input
-              value={smtp.fromName}
-              disabled={isBusy}
-              placeholder="Company Name"
-              onChange={(e) => setSmtp({ ...smtp, fromName: e.target.value })}
-            />
-          </div>
-          <div>
-            <Label text="From Email" />
+            <label className="text-xs font-medium text-muted-foreground">From Email</label>
             <Input
               type="email"
-              value={smtp.fromEmail}
+              className="mt-1"
               disabled={isBusy}
-              placeholder="info@example.com"
+              value={smtp.fromEmail}
+              placeholder="sender@example.com"
               onChange={(e) => setSmtp({ ...smtp, fromEmail: e.target.value })}
             />
           </div>
+
           <div>
-            <Label text="Reply-To (Optional)" />
+            <label className="text-xs font-medium text-muted-foreground">From Name</label>
+            <Input
+              className="mt-1"
+              disabled={isBusy}
+              value={smtp.fromName}
+              placeholder="Your Business or Name"
+              onChange={(e) => setSmtp({ ...smtp, fromName: e.target.value })}
+            />
+          </div>
+
+          <div>
+            <label className="text-xs font-medium text-muted-foreground">Reply-To (optional)</label>
             <Input
               type="email"
-              value={smtp.replyTo}
+              className="mt-1"
               disabled={isBusy}
-              placeholder="replies@example.com"
+              value={smtp.replyTo}
+              placeholder="reply@example.com"
               onChange={(e) => setSmtp({ ...smtp, replyTo: e.target.value })}
             />
           </div>
         </div>
       </section>
 
-      {/* Letter details */}
+      {/* Letter composition */}
       <section className="mb-6 rounded-lg border bg-card p-5 shadow-sm">
-        <h2 className="text-lg font-semibold">Letter</h2>
+        <h2 className="text-base font-semibold">Compose Letter</h2>
+
         <div className="mt-4 space-y-4">
           <div>
-            <Label text="Subject" />
+            <label className="text-xs font-medium text-muted-foreground">Subject</label>
             <Input
-              value={letter.subject}
+              className="mt-1"
               disabled={isBusy}
-              placeholder="e.g. Special offer for [[-Domain-]]"
+              value={letter.subject}
+              placeholder="Inquiry for [[-Company-]]"
               onChange={(e) => setLetter({ ...letter, subject: e.target.value })}
             />
           </div>
+
           <div>
-            <Label text="Value for [[-Email-URL-]]" />
-            <Input
-              value={letter.emailUrl}
+            <label className="text-xs font-medium text-muted-foreground">HTML Letter</label>
+            <textarea
               disabled={isBusy}
-              placeholder="e.g. https://yourdomain.com/landing?u=[[-Email-]]"
+              value={letter.html}
+              placeholder="<p>Hi [[-Company-]],</p><p>We noticed your website at [[-Domain-]]...</p>"
+              onChange={(e) => setLetter({ ...letter, html: e.target.value })}
+              className="mt-1 flex min-h-[140px] w-full rounded-md border border-input bg-transparent px-3 py-2 text-sm shadow-xs focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:opacity-50"
+            />
+          </div>
+
+          <div>
+            <label className="text-xs font-medium text-muted-foreground">
+              Plain Text (optional fallback)
+            </label>
+            <textarea
+              disabled={isBusy}
+              value={letter.text}
+              placeholder="Hi [[-Company-]],\n\nWe noticed your website at [[-Domain-]]..."
+              onChange={(e) => setLetter({ ...letter, text: e.target.value })}
+              className="mt-1 flex min-h-[90px] w-full rounded-md border border-input bg-transparent px-3 py-2 text-sm shadow-xs focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:opacity-50"
+            />
+          </div>
+
+          <div>
+            <label className="text-xs font-medium text-muted-foreground">
+              [[-Email-URL-]] value (optional)
+            </label>
+            <Input
+              className="mt-1"
+              disabled={isBusy}
+              value={letter.emailUrl}
+              placeholder="https://example.com/unsubscribe?email=[[-Email-]]"
               onChange={(e) => setLetter({ ...letter, emailUrl: e.target.value })}
             />
           </div>
-          <div>
-            <Label text="HTML Letter" />
-            <textarea
-              className="flex min-h-[140px] w-full rounded-md border border-input bg-transparent px-3 py-2 text-sm shadow-xs focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:opacity-50"
-              value={letter.html}
-              disabled={isBusy}
-              placeholder="<p>Hello [[-Email-]],</p><p>We noticed your website at [[-Domain-]]...</p>"
-              onChange={(e) => setLetter({ ...letter, html: e.target.value })}
-            />
-          </div>
-          <div>
-            <Label text="Plain text letter (optional fallback)" />
-            <textarea
-              className="flex min-h-[90px] w-full rounded-md border border-input bg-transparent px-3 py-2 text-sm shadow-xs focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:opacity-50"
-              value={letter.text}
-              disabled={isBusy}
-              placeholder="Leave empty to auto-generate from the HTML above."
-              onChange={(e) => setLetter({ ...letter, text: e.target.value })}
-            />
-          </div>
+        </div>
 
-          <div className="flex items-center justify-between pt-2">
-            <Button size="sm" variant="outline" onClick={() => setShowPreview(!showPreview)}>
-              {showPreview ? "Hide preview" : "Show preview"}
-            </Button>
-          </div>
-
-          {showPreview && (
-            <div className="rounded-md border bg-muted/30 p-4">
-              <h3 className="text-xs font-semibold uppercase text-muted-foreground">Preview</h3>
-              <p className="mt-2 text-sm font-medium">Subject: {previewSubject}</p>
+        {/* Live Preview */}
+        {(previewSubject || previewHtml || previewText) && (
+          <div className="mt-5 rounded-md border bg-muted/40 p-4">
+            <div className="flex items-center justify-between text-xs text-muted-foreground">
+              <span className="font-semibold uppercase tracking-wider">Preview for {previewSample}</span>
+            </div>
+            <div className="mt-2 text-sm font-semibold">{previewSubject || "(no subject)"}</div>
+            {previewHtml && (
               <div
-                className="mt-3 rounded border bg-background p-4 text-sm"
+                className="prose prose-sm mt-2 max-w-none rounded border bg-background p-3 dark:prose-invert"
                 dangerouslySetInnerHTML={{ __html: previewHtml }}
               />
-              <div className="mt-3">
-                <span className="text-xs font-semibold text-muted-foreground">
-                  Plain-text version:
-                </span>
-                <pre className="mt-1 whitespace-pre-wrap rounded border bg-background p-3 text-xs text-muted-foreground">
-                  {previewText}
-                </pre>
-              </div>
-            </div>
-          )}
-        </div>
+            )}
+            {previewText && !previewHtml && (
+              <pre className="mt-2 whitespace-pre-wrap font-sans text-xs text-muted-foreground">
+                {previewText}
+              </pre>
+            )}
+          </div>
+        )}
       </section>
 
-      {/* Recipients and pacing controls */}
+      {/* Recipients list */}
       <section className="mb-6 rounded-lg border bg-card p-5 shadow-sm">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <h2 className="text-lg font-semibold">
-            Recipients ({recipients.length.toLocaleString()})
-          </h2>
-          <div className="flex flex-wrap items-center gap-2">
+          <div>
+            <h2 className="text-base font-semibold">
+              Recipients ({recipients.length.toLocaleString()})
+            </h2>
+            <p className="mt-0.5 text-xs text-muted-foreground">
+              One email per line or separated by commas. Gmail and Outlook addresses are excluded.
+            </p>
+          </div>
+
+          <div className="flex items-center gap-2">
             <input
-              ref={fileInputRef}
               type="file"
-              accept=".csv,.txt,text/csv,text/plain"
+              ref={fileInputRef}
+              accept=".csv,.txt"
               className="hidden"
-              onChange={(e) => {
-                const f = e.target.files?.[0];
-                if (f) importFile(f);
-                e.target.value = "";
-              }}
+              onChange={handleFileUpload}
             />
             <Button
+              type="button"
               size="sm"
               variant="outline"
               disabled={isBusy}
               onClick={() => fileInputRef.current?.click()}
             >
-              Import file (.csv, .txt)
-            </Button>
-            <Button size="sm" variant="outline" disabled={isBusy} onClick={addVerifiedEmails}>
-              Add verified emails
+              Import CSV / TXT
             </Button>
             <Button
+              type="button"
               size="sm"
-              variant="ghost"
-              disabled={isBusy || !recipientsText}
-              onClick={() => setRecipientsText("")}
+              variant="secondary"
+              disabled={isBusy}
+              onClick={handleAddVerified}
             >
-              Clear
+              Add verified emails
             </Button>
           </div>
         </div>
 
-        <div className="mt-4">
-          <textarea
-            className="flex min-h-[120px] w-full rounded-md border border-input bg-transparent px-3 py-2 text-sm shadow-xs focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:opacity-50"
-            value={recipientsText}
-            disabled={isBusy}
-            placeholder="One email per line, or comma-separated..."
-            onChange={(e) => setRecipientsText(e.target.value)}
-          />
-        </div>
+        <textarea
+          disabled={isBusy}
+          value={rawRecipients}
+          placeholder="contact@company1.com&#10;sales@company2.com"
+          onChange={(e) => setRawRecipients(e.target.value)}
+          className="mt-3 flex min-h-[120px] w-full rounded-md border border-input bg-transparent px-3 py-2 text-sm shadow-xs focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:opacity-50"
+        />
 
-        <div className="mt-4 flex flex-wrap items-center gap-6 border-t pt-4">
+        {/* Pacing controls */}
+        <div className="mt-4 flex flex-wrap items-center gap-6">
           <div className="flex items-center gap-2">
             <span className="text-sm text-muted-foreground">Pause between emails:</span>
             <select
               className="h-8 rounded-md border border-input bg-transparent px-2 text-sm"
               value={pauseSeconds}
               disabled={isBusy}
-              onChange={(e) =>
-                setPauseSeconds(Number(e.target.value) as (typeof PAUSE_CHOICES)[number])
-              }
+              onChange={(e) => setPauseSeconds(Number(e.target.value) as (typeof PAUSE_CHOICES)[number])}
             >
               {PAUSE_CHOICES.map((s) => (
                 <option key={s} value={s}>
@@ -705,7 +713,7 @@ function SendPage() {
           </div>
 
           <div className="flex items-center gap-2">
-            <span className="text-sm text-muted-foreground">Pause between 50-email batches:</span>
+            <span className="text-sm text-muted-foreground">Pause between 100-email batches:</span>
             <select
               className="h-8 rounded-md border border-input bg-transparent px-2 text-sm"
               value={batchCooldownSeconds}
@@ -739,49 +747,76 @@ function SendPage() {
               disabled={isBusy || !testRecipient}
               onClick={handleTestSend}
             >
-              {sendingTest ? "Sending..." : "Send test"}
+              Send test
             </Button>
           </div>
 
-          {/* Full send */}
+          {/* Bulk send */}
           <Button
             size="lg"
+            className="font-semibold"
             disabled={isBusy || recipients.length === 0}
-            onClick={() => startMutation.mutate()}
+            onClick={handleStartSending}
           >
             {isBackgroundBusy
-              ? "Sending..."
+              ? "Sending in background..."
               : `Send to ${recipients.length.toLocaleString()} recipients`}
           </Button>
         </div>
       </section>
-    </main>
-  );
-}
 
-function Label({ text }: { text: string }) {
-  const id = useId();
-  return (
-    <label htmlFor={id} className="mb-1 block text-xs font-medium text-muted-foreground">
-      {text}
-    </label>
-  );
-}
+      {/* Outcomes report */}
+      {outcomes.length > 0 && (
+        <section className="mt-6 rounded-lg border bg-card p-5 shadow-sm">
+          <div className="flex items-center justify-between">
+            <h3 className="text-sm font-semibold">Delivery Report ({outcomes.length})</h3>
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() => {
+                const csvData = [
+                  ["Email", "Status", "Error"],
+                  ...outcomes.map((o) => [o.email, o.ok ? "Sent" : "Failed", o.error ?? ""]),
+                ];
+                downloadText("sender-report.csv", toCsv(csvData));
+              }}
+            >
+              Download CSV report
+            </Button>
+          </div>
 
-function Input(props: React.InputHTMLAttributes<HTMLInputElement>) {
-  return (
-    <input
-      {...props}
-      className={`flex h-9 w-full rounded-md border border-input bg-transparent px-3 py-1 text-sm shadow-xs transition-colors file:border-0 file:bg-transparent file:text-sm file:font-medium placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50 ${props.className ?? ""}`}
-    />
-  );
-}
-
-function Count({ label, value }: { label: string; value: number }) {
-  return (
-    <div>
-      <dt className="text-xs text-muted-foreground">{label}</dt>
-      <dd className="text-xl font-semibold">{value.toLocaleString()}</dd>
+          <div className="mt-3 max-h-60 overflow-y-auto rounded border text-xs">
+            <table className="w-full text-left">
+              <thead className="sticky top-0 bg-muted/80 backdrop-blur-xs">
+                <tr>
+                  <th className="p-2 font-medium">Email</th>
+                  <th className="p-2 font-medium">Status</th>
+                  <th className="p-2 font-medium">Details</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y">
+                {outcomes.map((o, idx) => (
+                  <tr key={idx} className={o.ok ? "" : "bg-destructive/5"}>
+                    <td className="p-2 font-mono">{o.email}</td>
+                    <td className="p-2">
+                      <span
+                        className={`inline-flex rounded px-1.5 py-0.5 font-medium ${
+                          o.ok
+                            ? "bg-green-100 text-green-800 dark:bg-green-950 dark:text-green-300"
+                            : "bg-red-100 text-red-800 dark:bg-red-950 dark:text-red-300"
+                        }`}
+                      >
+                        {o.ok ? "Sent" : "Failed"}
+                      </span>
+                    </td>
+                    <td className="p-2 text-muted-foreground">{o.error ?? "—"}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      )}
     </div>
   );
 }

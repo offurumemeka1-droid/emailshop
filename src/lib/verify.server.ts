@@ -46,8 +46,35 @@ const SHARED = new Set([
   "abuse",
 ]);
 
+const DNS_CONCURRENCY = 15;
+const DOMAIN_CACHE_TTL_MS = 10 * 60 * 1000;
+const DOMAIN_CACHE_MAX_SIZE = 5000;
+
 type DomainState = "mail" | "site-only" | "no-mail" | "missing" | "error" | "blocked-provider";
 type DnsAnswer = { Status?: number; Answer?: { type: number; data: string }[] };
+type CachedDomain = { state: DomainState; expiresAt: number };
+
+const domainCache = new Map<string, CachedDomain>();
+
+function getCachedDomain(domain: string): DomainState | null {
+  const entry = domainCache.get(domain);
+  if (!entry) return null;
+  if (Date.now() > entry.expiresAt) {
+    domainCache.delete(domain);
+    return null;
+  }
+  return entry.state;
+}
+
+function setCachedDomain(domain: string, state: DomainState): void {
+  // Don't cache transient errors so they can be retried later.
+  if (state === "error") return;
+  if (domainCache.size >= DOMAIN_CACHE_MAX_SIZE) {
+    const oldest = domainCache.keys().next().value;
+    if (oldest !== undefined) domainCache.delete(oldest);
+  }
+  domainCache.set(domain, { state, expiresAt: Date.now() + DOMAIN_CACHE_TTL_MS });
+}
 
 async function dns(domain: string, type: "MX" | "A", timeoutMs: number): Promise<DnsAnswer | null> {
   try {
@@ -84,13 +111,21 @@ async function builtInDns(domain: string, type: "MX" | "A"): Promise<DnsAnswer |
 }
 
 async function checkDomain(domain: string, timeoutMs: number): Promise<DomainState> {
+  const cached = getCachedDomain(domain);
+  if (cached) return cached;
+
   const mx = await dns(domain, "MX", timeoutMs);
   if (!mx) return "error";
-  if (mx.Status === 3) return "missing";
+  if (mx.Status === 3) {
+    setCachedDomain(domain, "missing");
+    return "missing";
+  }
+
   const records = (mx.Answer ?? []).filter((a) => a.type === 15);
   if (records.length > 0) {
     // "0 ." is the RFC standard for "this domain does not accept email".
     if (records.every((r) => /^\d+\s+\.$/.test(r.data.trim()))) {
+      setCachedDomain(domain, "no-mail");
       return "no-mail";
     }
 
@@ -107,35 +142,46 @@ async function checkDomain(domain: string, timeoutMs: number): Promise<DomainSta
       );
     });
 
-    if (isHostedBlocked) {
-      return "blocked-provider";
-    }
-
-    return "mail";
+    const state: DomainState = isHostedBlocked ? "blocked-provider" : "mail";
+    setCachedDomain(domain, state);
+    return state;
   }
 
   const a = await dns(domain, "A", timeoutMs);
   if (!a) return "error";
-  return (a.Answer ?? []).some((r) => r.type === 1) ? "site-only" : "no-mail";
+  const state: DomainState = (a.Answer ?? []).some((r) => r.type === 1) ? "site-only" : "no-mail";
+  setCachedDomain(domain, state);
+  return state;
 }
 
-export async function verifyEmailList(emails: string[], timeoutMs = 6000): Promise<VerifyResult[]> {
+export async function verifyEmailList(emails: string[], timeoutMs = 3000): Promise<VerifyResult[]> {
   const domainOf = (email: string) => email.toLowerCase().split("@")[1] ?? "";
 
-  // Only run DNS queries for syntactically valid and non-blocked addresses
+  // Only run DNS queries for syntactically valid, non-blocked, non-cached domains
   const todo = [
     ...new Set(
       emails
         .filter((e) => isValidEmailSyntax(e) && !isBlockedProvider(e))
         .map(domainOf)
-        .filter((d) => !DISPOSABLE.has(d)),
+        .filter((d) => Boolean(d) && !DISPOSABLE.has(d)),
     ),
   ];
 
   const states = new Map<string, DomainState>();
+  const uncached: string[] = [];
+
+  for (const domain of todo) {
+    const cached = getCachedDomain(domain);
+    if (cached) {
+      states.set(domain, cached);
+    } else {
+      uncached.push(domain);
+    }
+  }
+
   await Promise.all(
-    Array.from({ length: Math.min(3, todo.length) }, async () => {
-      for (let domain = todo.pop(); domain; domain = todo.pop()) {
+    Array.from({ length: Math.min(DNS_CONCURRENCY, uncached.length) }, async () => {
+      for (let domain = uncached.pop(); domain; domain = uncached.pop()) {
         states.set(domain, await checkDomain(domain, timeoutMs));
       }
     }),

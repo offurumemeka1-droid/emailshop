@@ -72,7 +72,7 @@ function SendPage() {
   // Avoid an unnecessary per-recipient delay; batch pacing remains enforced server-side.
   const [pauseSeconds, setPauseSeconds] = useState<(typeof PAUSE_CHOICES)[number]>(0);
 
-  // Default cooldown between 1,000-email batches: 1 minute (60 seconds)
+  // Default cooldown between 50-email batches: 1 minute (60 seconds)
   const [batchCooldownSeconds, setBatchCooldownSeconds] = useState<number>(
     DEFAULT_BATCH_COOLDOWN_SECONDS,
   );
@@ -349,7 +349,7 @@ function SendPage() {
 
   // Accurate status title
   const statusTitle = isCurrentlyWaitingCooldown
-    ? `Batch of 1,000 finished · Next batch in ${cooldownTimerText}`
+    ? `Batch of 50 finished · Next batch in ${cooldownTimerText}`
     : activeJob?.status === "running"
       ? "Sending..."
       : activeJob?.status === "queued"
@@ -394,9 +394,9 @@ function SendPage() {
               </div>
               <p className="mt-1 text-xs text-muted-foreground">
                 {isCurrentlyWaitingCooldown
-                  ? `Pausing ${Math.round(jobCooldownSec / 60)} minutes between 1,000-recipient groups to stay within the configured 10,000 ceiling. Keep this page open while sending continues.`
+                  ? `Pausing ${Math.round(jobCooldownSec / 60)} minutes between 50-recipient groups to stay within the configured 500/hour ceiling. Keep this page open while sending continues.`
                   : isBackgroundBusy
-                    ? "Sending on the server in batches of 1,000. Keep this tab open while sending continues."
+                    ? "Sending on the server in batches of 50. Keep this tab open while sending continues."
                     : `Finished at ${new Date(activeJob.updated_at).toLocaleTimeString()}`}
               </p>
             </div>
@@ -705,7 +705,7 @@ function SendPage() {
           </div>
 
           <div className="flex items-center gap-2">
-            <span className="text-sm text-muted-foreground">Pause between 1,000-email batches:</span>
+            <span className="text-sm text-muted-foreground">Pause between 50-email batches:</span>
             <select
               className="h-8 rounded-md border border-input bg-transparent px-2 text-sm"
               value={batchCooldownSeconds}

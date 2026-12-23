@@ -34,10 +34,10 @@ export const Route = createFileRoute("/api/public/jobs/process")({
           console.error("Cron sender step error:", err);
         }
 
-        // 3. Execute background verifier work with an 8-second budget
+        // 3. Execute background verifier work with a 15-second budget
         let verifierActive = false;
         try {
-          const verifier = await runVerifierJobStep({ budgetMs: 8000 });
+          const verifier = await runVerifierJobStep({ budgetMs: 15000 });
           verifierActive = verifier.active;
         } catch (err) {
           console.error("Cron verifier step error:", err);
@@ -46,9 +46,9 @@ export const Route = createFileRoute("/api/public/jobs/process")({
         // 4. Synchronize worker schedule state
         const scheduleActive = await syncWorkerSchedule();
 
-        // 5. Self-chaining: if sender is actively sending and NOT waiting for cooldown,
-        // trigger the next chunk immediately rather than waiting for the 1-minute cron.
-        if (senderActive && !senderWaitingCooldown) {
+        // 5. Self-chaining: trigger the next chunk immediately if sender (not cooling down)
+        // or verifier still has work, instead of waiting for the 1-minute cron.
+        if ((senderActive && !senderWaitingCooldown) || verifierActive) {
           const secret = process.env["EMAILSHOP_CRON_SECRET"] || process.env["LOVABLE_CRON_SECRET"];
           if (secret) {
             const nextUrl = new URL("/api/public/jobs/process", request.url).href;

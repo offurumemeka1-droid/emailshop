@@ -4,36 +4,38 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { downloadText, toCsv } from "@/lib/download";
-import { isBlockedProvider, parseEmailList } from "@/lib/emails";
+import { downloadText } from "@/lib/download";
+import { isBlockedProvider, parseEmailList, toCsv } from "@/lib/emails";
+import { useOwnerKey } from "@/hooks/use-owner-key";
 import {
   BATCH_COOLDOWN_CHOICES,
   DEFAULT_BATCH_COOLDOWN_SECONDS,
   EMPTY_SMTP,
   PAUSE_CHOICES,
   PORT_FOR,
-  REPLACEMENTS,
   SENDER_LIMIT,
   fillPlaceholders,
   recipientValues,
   type Letter,
   type SmtpSettings,
 } from "@/lib/mail";
-import { getOwnerKey } from "@/lib/runs";
 import {
-  loadLetterDraft,
-  loadSmtpDraft,
-  saveLetterDraft,
-  saveSmtpDraft,
+  readDraft,
+  readSmtp,
+  readVerifiedRecipients,
+  writeDraft,
+  writeSmtp,
 } from "@/lib/sender-settings";
 import {
   clearSenderJob,
-  getSenderJob,
-  nudgeSenderJob,
-  sendBatch,
+  getActiveSenderJob,
+  nudgeSenderProcessor,
+  sendLetterBatch,
   startSenderJob,
   stopSenderJob,
 } from "@/lib/sender.functions";
+
+type Outcome = { email: string; ok: boolean; error?: string };
 
 export const Route = createFileRoute("/send")({
   component: SendPage,
@@ -50,15 +52,19 @@ export const Route = createFileRoute("/send")({
 
 function SendPage() {
   const queryClient = useQueryClient();
-  const ownerKey = useMemo(() => getOwnerKey(), []);
+  const ownerKey = useOwnerKey();
 
   // Settings & drafts kept in browser storage
-  const [smtp, setSmtp] = useState<SmtpSettings>(() => loadSmtpDraft() ?? EMPTY_SMTP);
-  const [letter, setLetter] = useState<Letter>(
-    () => loadLetterDraft() ?? { subject: "", html: "", text: "", emailUrl: "" },
-  );
+  const [smtp, setSmtp] = useState<SmtpSettings>(() => readSmtp() ?? EMPTY_SMTP);
+  const savedDraft = readDraft();
+  const [letter, setLetter] = useState<Letter>(() => ({
+    subject: savedDraft?.subject ?? "",
+    html: savedDraft?.html ?? "",
+    text: savedDraft?.text ?? "",
+    emailUrl: savedDraft?.emailUrl ?? "",
+  }));
   const [portInput, setPortInput] = useState<string>(() => String(smtp.port));
-  const [rawRecipients, setRawRecipients] = useState("");
+  const [rawRecipients, setRawRecipients] = useState<string>(() => savedDraft?.recipients ?? "");
   const [testRecipient, setTestRecipient] = useState("");
   const fileInputRef = useRef<HTMLInputElement>(null);
 
@@ -71,8 +77,16 @@ function SendPage() {
   );
 
   // Auto-save settings to local storage as you type
-  useEffect(() => saveSmtpDraft(smtp), [smtp]);
-  useEffect(() => saveLetterDraft(letter), [letter]);
+  useEffect(() => writeSmtp(smtp), [smtp]);
+  useEffect(() => {
+    writeDraft({
+      subject: letter.subject,
+      html: letter.html,
+      text: letter.text,
+      emailUrl: letter.emailUrl,
+      recipients: rawRecipients,
+    });
+  }, [letter, rawRecipients]);
 
   // Keep portInput aligned if security option changes port
   useEffect(() => {
@@ -82,7 +96,8 @@ function SendPage() {
   // Poll for background sender job owned by this browser
   const { data: activeJob } = useQuery({
     queryKey: ["senderJob", ownerKey],
-    queryFn: () => getSenderJob({ data: { ownerKey } }),
+    queryFn: () => getActiveSenderJob({ data: { ownerKey: ownerKey ?? "" } }),
+    enabled: Boolean(ownerKey),
     refetchInterval: (query) => {
       const status = query.state.data?.status;
       return status === "queued" || status === "running" ? 1500 : false;
@@ -97,7 +112,7 @@ function SendPage() {
 
     const tick = async () => {
       try {
-        await nudgeSenderJob({ data: { jobId: activeJob.id } });
+        await nudgeSenderProcessor({ data: { jobId: activeJob.id } });
       } catch {
         // network hiccup, ignore
       } finally {
@@ -119,6 +134,7 @@ function SendPage() {
   // Start background job mutation
   const startMutation = useMutation({
     mutationFn: async (recipients: string[]) => {
+      if (!ownerKey) throw new Error("Owner key is missing");
       return startSenderJob({
         data: {
           ownerKey,
@@ -130,11 +146,7 @@ function SendPage() {
         },
       });
     },
-    onSuccess: (result) => {
-      if (result.error) {
-        toast.error(result.error);
-        return;
-      }
+    onSuccess: () => {
       toast.success("Background sending started. You can safely close or leave this page.");
       queryClient.invalidateQueries({ queryKey: ["senderJob", ownerKey] });
     },
@@ -146,7 +158,7 @@ function SendPage() {
   // Stop background job mutation
   const stopMutation = useMutation({
     mutationFn: async () => {
-      if (!activeJob) return;
+      if (!activeJob || !ownerKey) return;
       return stopSenderJob({ data: { jobId: activeJob.id, ownerKey } });
     },
     onSuccess: () => {
@@ -158,7 +170,7 @@ function SendPage() {
   // Clear background job mutation
   const clearMutation = useMutation({
     mutationFn: async () => {
-      if (!activeJob) return;
+      if (!activeJob || !ownerKey) return;
       return clearSenderJob({ data: { jobId: activeJob.id, ownerKey } });
     },
     onSuccess: () => {
@@ -185,7 +197,7 @@ function SendPage() {
     }
     toast.loading("Sending test email...", { id: "test-send" });
     try {
-      const res = await sendBatch({
+      const res = await sendLetterBatch({
         data: {
           smtp,
           letter,
@@ -271,11 +283,10 @@ function SendPage() {
     e.target.value = "";
   };
 
-  // Add verified emails from localStorage
+  // Add verified emails from storage
   const handleAddVerified = () => {
     try {
-      const raw = localStorage.getItem("emailshop_verifier_valid") || "";
-      const valid = parseEmailList(raw).filter((e) => !isBlockedProvider(e));
+      const valid = readVerifiedRecipients().filter((e) => !isBlockedProvider(e));
       if (valid.length === 0) {
         toast.info("No verified valid emails found in local storage.");
         return;
@@ -314,7 +325,7 @@ function SendPage() {
   );
 
   // Active job statistics
-  const outcomes = activeJob?.outcomes ?? [];
+  const outcomes = (activeJob?.outcomes ?? []) as Outcome[];
   const successful = outcomes.filter((o) => o.ok);
   const failed = outcomes.filter((o) => !o.ok);
   const totalProcessed = outcomes.length;

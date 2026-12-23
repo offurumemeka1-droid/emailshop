@@ -55,8 +55,8 @@ export const startVerifierJob = createServerFn({ method: "POST" })
     // 3. Immediately wake the background worker schedule so it continues if the tab closes
     await ensureWorkerActive();
 
-    // 4. Process an initial slice right away (up to 5 seconds budget)
-    await runVerifierJobStep({ budgetMs: 5000 }).catch(() => {});
+    // 4. Process an initial slice right away (up to 8 seconds budget)
+    await runVerifierJobStep({ budgetMs: 8000 }).catch(() => {});
 
     return { jobId: job.id };
   });
@@ -84,7 +84,7 @@ export const getActiveVerifierJob = createServerFn({ method: "POST" })
 export const nudgeVerifierProcessor = createServerFn({ method: "POST" })
   .inputValidator((d) => ownerInput.parse(d))
   .handler(async () => {
-    return runVerifierJobStep({ budgetMs: 1500 });
+    return runVerifierJobStep({ budgetMs: 6000 });
   });
 
 const jobIdInput = z.object({

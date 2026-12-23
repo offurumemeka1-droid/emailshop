@@ -2,7 +2,7 @@ import { verifierSupabaseAdmin as supabaseAdmin, type VerifierJobRow } from "./v
 import { verifyEmailList } from "./verify.server";
 import { syncWorkerSchedule } from "./worker-schedule.server";
 
-const VERIFY_BATCH = 25;
+const VERIFY_BATCH = 100;
 const activeJobsInFlight = new Set<string>();
 
 /** Executes one atomic batch of email verifications for the oldest active job. */
@@ -73,7 +73,7 @@ async function processSingleVerifierBatch(): Promise<{ active: boolean; doneBatc
 
   try {
     // 2. Perform verification on the current batch
-    const batchResults = await verifyEmailList(batch);
+    const batchResults = await verifyEmailList(batch, 3000);
 
     // Calculate count deltas for this batch
     let validDelta = 0;
@@ -106,7 +106,7 @@ async function processSingleVerifierBatch(): Promise<{ active: boolean; doneBatc
     await supabaseAdmin
       .from("verifier_jobs")
       .update({
-        status: isCompleted ? "finished" : "running",
+        status: isCompleted ? "finished" : "queued",
         valid_count: (freshJob.valid_count ?? 0) + validDelta,
         risky_count: (freshJob.risky_count ?? 0) + riskyDelta,
         invalid_count: (freshJob.invalid_count ?? 0) + invalidDelta,
@@ -123,6 +123,16 @@ async function processSingleVerifierBatch(): Promise<{ active: boolean; doneBatc
     return { active: !isCompleted, doneBatch: true };
   } catch (err) {
     console.error("Verifier job step failed:", err);
+    // Safely roll back next_index only if no other worker advanced it
+    await supabaseAdmin
+      .from("verifier_jobs")
+      .update({
+        status: "queued",
+        next_index: startIdx,
+        updated_at: new Date().toISOString(),
+      })
+      .eq("id", currentJob.id)
+      .eq("next_index", newIndex);
     return { active: true, doneBatch: false };
   } finally {
     activeJobsInFlight.delete(currentJob.id);
@@ -131,7 +141,7 @@ async function processSingleVerifierBatch(): Promise<{ active: boolean; doneBatc
 
 /**
  * Runs verifier work with an optional time budget (in milliseconds).
- * When running in the background, it loops through batches of 25 emails
+ * When running in the background, it loops through batches of 100 emails
  * while time remains so large lists verify rapidly without stalling.
  */
 export async function runVerifierJobStep(opts?: {

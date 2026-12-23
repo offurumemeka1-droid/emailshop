@@ -339,12 +339,12 @@ function Verify() {
       } catch (error) {
         console.warn("Verifier processor nudge failed:", error);
       }
-      if (!cancelled) {
-        timer = setTimeout(tick, 1500);
+            if (!cancelled) {
+        timer = setTimeout(tick, 300);
       }
     };
 
-    let timer = setTimeout(tick, 500);
+    let timer = setTimeout(tick, 200);
     return () => {
       cancelled = true;
       clearTimeout(timer);

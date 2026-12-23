@@ -2,10 +2,10 @@
 import { z } from "zod";
 
 export const SENDER_LIMIT = 100_000;
-/** Recipients sent over one SMTP connection per server call (50 emails per batch). */
-export const SEND_BATCH = 50;
+/** Recipients sent over one SMTP connection per server call (100 emails per batch). */
+export const SEND_BATCH = 100;
 
-/** Minimum pause after each 50-recipient batch. */
+/** Minimum pause after each 100-recipient batch. */
 export const DEFAULT_BATCH_COOLDOWN_SECONDS = 60;
 
 export const BATCH_COOLDOWN_CHOICES = [
@@ -245,8 +245,6 @@ export type MimeInput = {
 export function buildMime(m: MimeInput): string {
   const hasHtml = m.html.trim() !== "";
   const suppliedText = (m.text ?? "").trim();
-  // Some editors save the HTML source in the plain-text field. Never expose that source
-  // as the text/plain MIME alternative, because webmail clients quote that part on Reply.
   const textLooksLikeHtml =
     /<!doctype\s+html|<html(?:\s|>)|<head(?:\s|>)|<body(?:\s|>)|<(?:table|div|p|section|style|script)(?:\s|>)/i.test(
       suppliedText,

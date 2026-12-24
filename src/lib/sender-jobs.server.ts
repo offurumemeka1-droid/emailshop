@@ -1,5 +1,10 @@
 import { senderSupabaseAdmin, type SenderJobStatus, type SenderOutcome } from "./sender-db.server";
-import { DEFAULT_BATCH_COOLDOWN_SECONDS, SEND_BATCH, type Letter, type SmtpSettings } from "./mail";
+import {
+  DEFAULT_BATCH_COOLDOWN_SECONDS,
+  SEND_BATCH,
+  type Letter,
+  type SmtpSettings,
+} from "./mail";
 import { sendLetters, type SendResult } from "./smtp.server";
 import { syncWorkerSchedule } from "./worker-schedule.server";
 
@@ -39,15 +44,18 @@ const activeJobsInFlight = new Set<string>();
 // Distributed crash lease: if marked running and touched within 25s, concurrent instances back off
 const LEASE_LOCK_MS = 25_000;
 
-// Send up to a full batch over one authenticated SMTP connection to avoid repeated TLS logins
+// Backoff after a temporary SMTP/login rejection so retries don't keep host rate-limits active
+const ERROR_BACKOFF_MS = 30_000;
+
+// Send up to a full 500-email batch over one authenticated SMTP connection
 const CHUNK_SIZE = SEND_BATCH;
 
-// Flush the growing outcomes array every 10 emails (or at chunk/job end) to reduce DB overhead
-const FLUSH_INTERVAL = 10;
+// Flush the growing outcomes array every 25 emails (or at chunk/job end) to cut DB overhead
+const FLUSH_INTERVAL = 25;
 
 /** Executes one atomic chunk of emails for the requested or oldest active sender job. */
 async function processSingleBatch(
-  stepBudgetMs = 18_000,
+  stepBudgetMs = 25_000,
   targetJobId?: string,
 ): Promise<{
   active: boolean;
@@ -71,7 +79,6 @@ async function processSingleBatch(
 
   const currentJob = job as SenderJobRow;
 
-  // Check if stopped or missing credentials
   if (currentJob.status === "stopped") {
     await syncWorkerSchedule();
     return { active: false, doneBatch: false };
@@ -90,31 +97,35 @@ async function processSingleBatch(
     return { active: false, doneBatch: false };
   }
 
-  // Prevent duplicate execution on the same server instance
   if (activeJobsInFlight.has(currentJob.id)) {
     return { active: true, doneBatch: false };
   }
 
   const startIdx = currentJob.next_index;
+  const elapsedSinceUpdateMs = currentJob.updated_at
+    ? Date.now() - new Date(currentJob.updated_at).getTime()
+    : Number.POSITIVE_INFINITY;
 
-  // Batch cooldown check: after every SEND_BATCH (100) emails, pause for the cooldown duration
+  // Enforce backoff after a temporary SMTP/login rejection (stops browser/cron retry storms)
+  if (
+    currentJob.status === "queued" &&
+    currentJob.error_message &&
+    elapsedSinceUpdateMs < ERROR_BACKOFF_MS
+  ) {
+    return { active: true, doneBatch: false, waitingCooldown: true };
+  }
+
+  // Batch cooldown check: after every SEND_BATCH (500) emails, pause for the configured duration
   const cooldownSeconds = currentJob.batch_cooldown_seconds ?? DEFAULT_BATCH_COOLDOWN_SECONDS;
   const isAtBatchBoundary = startIdx > 0 && startIdx % SEND_BATCH === 0;
 
-  if (isAtBatchBoundary && cooldownSeconds > 0 && currentJob.updated_at) {
-    const elapsedMs = Date.now() - new Date(currentJob.updated_at).getTime();
-    const cooldownMs = cooldownSeconds * 1000;
-    if (elapsedMs < cooldownMs) {
-      return { active: true, doneBatch: false, waitingCooldown: true };
-    }
+  if (isAtBatchBoundary && cooldownSeconds > 0 && elapsedSinceUpdateMs < cooldownSeconds * 1000) {
+    return { active: true, doneBatch: false, waitingCooldown: true };
   }
 
   // Distributed lease check: back off if another worker instance is actively mid-send
-  if (currentJob.status === "running") {
-    const elapsedMs = Date.now() - new Date(currentJob.updated_at).getTime();
-    if (elapsedMs < LEASE_LOCK_MS) {
-      return { active: true, doneBatch: false };
-    }
+  if (currentJob.status === "running" && elapsedSinceUpdateMs < LEASE_LOCK_MS) {
+    return { active: true, doneBatch: false };
   }
 
   // If all recipients have been processed, finish cleanly
@@ -202,7 +213,8 @@ async function processSingleBatch(
     const runningNewOutcomes: SendResult[] = [];
 
     const deadline = Date.now() + stepBudgetMs;
-    const stopReserveMs = Math.min(2500, Math.floor(stepBudgetMs * 0.25));
+    // Keep reserve tight so short background ticks spend most of their time sending, not closing early
+    const stopReserveMs = Math.min(1500, Math.max(400, Math.floor(stepBudgetMs * 0.15)));
 
     const batchResult = await sendLetters(
       smtp,
@@ -240,13 +252,13 @@ async function processSingleBatch(
       },
     );
 
-    // Retry temporary SMTP/login/connection errors instead of wiping the password and failing the job
+    // Retry temporary SMTP/login/connection errors after a 30s backoff instead of failing the job
     if (batchResult.error && runningNewOutcomes.length === 0) {
       await senderSupabaseAdmin
         .from("sender_jobs")
         .update({
           status: "queued",
-          error_message: `Temporary server notice: ${batchResult.error} Retrying shortly...`,
+          error_message: `Temporary server notice: ${batchResult.error} Retrying in 30 seconds...`,
           updated_at: new Date().toISOString(),
         })
         .eq("id", currentJob.id);
@@ -320,7 +332,7 @@ export async function runSenderJobStep(opts?: { budgetMs?: number; jobId?: strin
   doneBatch: boolean;
   waitingCooldown?: boolean;
 }> {
-  const budgetMs = opts?.budgetMs ?? 15_000;
+  const budgetMs = opts?.budgetMs ?? 25_000;
   const deadline = Date.now() + budgetMs;
 
   let lastResult = await processSingleBatch(budgetMs, opts?.jobId);
@@ -329,9 +341,9 @@ export async function runSenderJobStep(opts?: { budgetMs?: number; jobId?: strin
     lastResult.active &&
     lastResult.doneBatch &&
     !lastResult.waitingCooldown &&
-    Date.now() < deadline - 2000
+    Date.now() < deadline - 1500
   ) {
-    const remaining = Math.max(2000, deadline - Date.now() - 500);
+    const remaining = Math.max(1500, deadline - Date.now() - 300);
     lastResult = await processSingleBatch(remaining, opts?.jobId);
   }
 

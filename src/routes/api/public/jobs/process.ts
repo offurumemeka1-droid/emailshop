@@ -21,7 +21,11 @@ export const Route = createFileRoute("/api/public/jobs/process")({
         // 1. Extraction (minimal budget so sender/verifier stay responsive)
         let extractionRunning = 0;
         try {
-          const extraction = await runExtractionStep({ budgetMs: 0, pageTimeoutMs: 2500, batch: 4 });
+          const extraction = await runExtractionStep({
+            budgetMs: 0,
+            pageTimeoutMs: 2500,
+            batch: 4,
+          });
           extractionRunning = extraction.running;
         } catch (err) {
           console.error("Cron extraction step error:", err);
@@ -31,7 +35,10 @@ export const Route = createFileRoute("/api/public/jobs/process")({
         let senderActive = false;
         let senderWaitingCooldown = false;
         try {
-          const senderBudgetMs = Math.max(1_000, Math.min(3_200, totalBudgetMs - (Date.now() - tickStart)));
+          const senderBudgetMs = Math.max(
+            1_000,
+            Math.min(3_200, totalBudgetMs - (Date.now() - tickStart)),
+          );
           const sender = await runSenderJobStep({ budgetMs: senderBudgetMs });
           senderActive = sender.active;
           senderWaitingCooldown = Boolean(sender.waitingCooldown);

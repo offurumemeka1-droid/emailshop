@@ -183,8 +183,7 @@ function SendPage() {
     return parseEmailList(rawRecipients).filter((e) => !isBlockedProvider(e));
   }, [rawRecipients]);
 
-  const isBackgroundBusy =
-    activeJob?.status === "queued" || activeJob?.status === "running";
+  const isBackgroundBusy = activeJob?.status === "queued" || activeJob?.status === "running";
   const isBusy = isBackgroundBusy || startMutation.isPending;
 
   // Single test send
@@ -266,9 +265,7 @@ function SendPage() {
       const spaceLeft = Math.max(0, SENDER_LIMIT - existing.size);
       const added = toAdd.slice(0, spaceLeft);
 
-      setRawRecipients((prev) =>
-        prev ? `${prev.trim()}\n${added.join("\n")}` : added.join("\n"),
-      );
+      setRawRecipients((prev) => (prev ? `${prev.trim()}\n${added.join("\n")}` : added.join("\n")));
 
       if (toAdd.length > spaceLeft) {
         toast.info(
@@ -296,9 +293,7 @@ function SendPage() {
       const spaceLeft = Math.max(0, SENDER_LIMIT - existing.size);
       const added = toAdd.slice(0, spaceLeft);
 
-      setRawRecipients((prev) =>
-        prev ? `${prev.trim()}\n${added.join("\n")}` : added.join("\n"),
-      );
+      setRawRecipients((prev) => (prev ? `${prev.trim()}\n${added.join("\n")}` : added.join("\n")));
       toast.success(`Added ${added.length} verified emails.`);
     } catch {
       toast.error("Could not read verified emails.");
@@ -340,9 +335,7 @@ function SendPage() {
     batchCooldownSeconds;
 
   const isAtBatchBoundary =
-    totalProcessed > 0 &&
-    totalProcessed < totalRecipients &&
-    totalProcessed % 100 === 0;
+    totalProcessed > 0 && totalProcessed < totalRecipients && totalProcessed % 100 === 0;
 
   useEffect(() => {
     if (!activeJob || !isAtBatchBoundary || activeJob.status !== "queued") {
@@ -638,7 +631,9 @@ function SendPage() {
         {(previewSubject || previewHtml || previewText) && (
           <div className="mt-5 rounded-md border bg-muted/40 p-4">
             <div className="flex items-center justify-between text-xs text-muted-foreground">
-              <span className="font-semibold uppercase tracking-wider">Preview for {previewSample}</span>
+              <span className="font-semibold uppercase tracking-wider">
+                Preview for {previewSample}
+              </span>
             </div>
             <div className="mt-2 text-sm font-semibold">{previewSubject || "(no subject)"}</div>
             {previewHtml && (
@@ -713,7 +708,9 @@ function SendPage() {
               className="h-8 rounded-md border border-input bg-transparent px-2 text-sm"
               value={pauseSeconds}
               disabled={isBusy}
-              onChange={(e) => setPauseSeconds(Number(e.target.value) as (typeof PAUSE_CHOICES)[number])}
+              onChange={(e) =>
+                setPauseSeconds(Number(e.target.value) as (typeof PAUSE_CHOICES)[number])
+              }
             >
               {PAUSE_CHOICES.map((s) => (
                 <option key={s} value={s}>

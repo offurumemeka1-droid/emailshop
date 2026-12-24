@@ -17,7 +17,11 @@ export const Route = createFileRoute("/api/public/jobs/process")({
         // 1. Execute background extraction work (minimal budget)
         let extractionRunning = 0;
         try {
-          const extraction = await runExtractionStep({ budgetMs: 0, pageTimeoutMs: 2500, batch: 4 });
+          const extraction = await runExtractionStep({
+            budgetMs: 0,
+            pageTimeoutMs: 2500,
+            batch: 4,
+          });
           extractionRunning = extraction.running;
         } catch (err) {
           console.error("Cron extraction step error:", err);

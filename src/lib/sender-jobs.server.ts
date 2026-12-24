@@ -1,10 +1,5 @@
 import { senderSupabaseAdmin, type SenderJobStatus, type SenderOutcome } from "./sender-db.server";
-import {
-  DEFAULT_BATCH_COOLDOWN_SECONDS,
-  SEND_BATCH,
-  type Letter,
-  type SmtpSettings,
-} from "./mail";
+import { DEFAULT_BATCH_COOLDOWN_SECONDS, SEND_BATCH, type Letter, type SmtpSettings } from "./mail";
 import { sendLetters, type SendResult } from "./smtp.server";
 import { syncWorkerSchedule } from "./worker-schedule.server";
 
@@ -320,10 +315,7 @@ async function processSingleBatch(
  * Runs sender work within the specified time budget.
  * Loops chunks while budget permits, stopping immediately when a batch cooldown boundary is reached.
  */
-export async function runSenderJobStep(opts?: {
-  budgetMs?: number;
-  jobId?: string;
-}): Promise<{
+export async function runSenderJobStep(opts?: { budgetMs?: number; jobId?: string }): Promise<{
   active: boolean;
   doneBatch: boolean;
   waitingCooldown?: boolean;

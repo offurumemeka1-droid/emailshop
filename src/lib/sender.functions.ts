@@ -120,9 +120,7 @@ export const startSenderJob = createServerFn({
 export const getActiveSenderJob = createServerFn({
   method: "GET",
 })
-  .inputValidator((d: { ownerKey: string }) =>
-    z.object({ ownerKey: z.string().min(1) }).parse(d),
-  )
+  .inputValidator((d: { ownerKey: string }) => z.object({ ownerKey: z.string().min(1) }).parse(d))
   .handler(async ({ data }) => {
     const { data: job, error } = await supabaseAdmin
       .from("sender_jobs")

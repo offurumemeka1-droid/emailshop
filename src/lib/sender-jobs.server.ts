@@ -1,10 +1,5 @@
 import { senderSupabaseAdmin, type SenderJobStatus, type SenderOutcome } from "./sender-db.server";
-import {
-  DEFAULT_BATCH_COOLDOWN_SECONDS,
-  SEND_BATCH,
-  type Letter,
-  type SmtpSettings,
-} from "./mail";
+import { DEFAULT_BATCH_COOLDOWN_SECONDS, SEND_BATCH, type Letter, type SmtpSettings } from "./mail";
 import { sendLetters, type SendResult } from "./smtp.server";
 import { syncWorkerSchedule } from "./worker-schedule.server";
 

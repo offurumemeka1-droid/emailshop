@@ -5,8 +5,8 @@ import { SENDER_LIMIT } from "@/lib/mail";
 describe("Sender queue", () => {
   it("allows 100,000 recipients", () => expect(SENDER_LIMIT).toBe(100_000));
 
-  it("sends groups of 100 without duplicates", async () => {
-    const recipients = Array.from({ length: 103 }, (_, i) => `user${i}@acme.io`);
+  it("sends groups of 500 without duplicates", async () => {
+    const recipients = Array.from({ length: 503 }, (_, i) => `user${i}@acme.io`);
     const send = vi.fn(async (emails: string[]) => ({
       results: emails.map((email) => ({ email, ok: true })),
     }));
@@ -14,7 +14,7 @@ describe("Sender queue", () => {
     expect(
       await runSenderQueue({ recipients, pauseMs: 0, stopped: () => false, send, record }),
     ).toBe("finished");
-    expect(send.mock.calls.map(([emails]) => emails.length)).toEqual([100, 3]);
+    expect(send.mock.calls.map(([emails]) => emails.length)).toEqual([500, 3]);
     expect(send.mock.calls.flatMap(([emails]) => emails)).toEqual(recipients);
   });
 
@@ -24,7 +24,7 @@ describe("Sender queue", () => {
       results: emails.map((email) => ({ email, ok: true })),
     }));
     const result = await runSenderQueue({
-      recipients: Array.from({ length: 101 }, (_, i) => `u${i}@acme.io`),
+      recipients: Array.from({ length: 501 }, (_, i) => `u${i}@acme.io`),
       pauseMs: 1000,
       stopped: () => stopped,
       send,

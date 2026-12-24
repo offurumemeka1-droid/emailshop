@@ -13,6 +13,7 @@ import {
   EMPTY_SMTP,
   PAUSE_CHOICES,
   PORT_FOR,
+  SEND_BATCH,
   SENDER_LIMIT,
   fillPlaceholders,
   recipientValues,
@@ -50,6 +51,12 @@ export const Route = createFileRoute("/send")({
   }),
 });
 
+function formatCooldownLabel(seconds: number): string {
+  if (seconds < 60) return `${seconds} seconds`;
+  const mins = Math.round(seconds / 60);
+  return mins === 1 ? "1 minute" : `${mins} minutes`;
+}
+
 function SendPage() {
   const queryClient = useQueryClient();
   const ownerKey = useOwnerKey();
@@ -68,10 +75,10 @@ function SendPage() {
   const [testRecipient, setTestRecipient] = useState("");
   const fileInputRef = useRef<HTMLInputElement>(null);
 
-  // Avoid an unnecessary per-recipient delay; batch pacing remains enforced server-side.
+  // Default 0s between individual emails for fastest throughput
   const [pauseSeconds, setPauseSeconds] = useState<(typeof PAUSE_CHOICES)[number]>(0);
 
-  // Default cooldown between 100-email batches: 1 minute (60 seconds)
+  // Default cooldown between 500-email batches: 30 seconds
   const [batchCooldownSeconds, setBatchCooldownSeconds] = useState<number>(
     DEFAULT_BATCH_COOLDOWN_SECONDS,
   );
@@ -104,26 +111,30 @@ function SendPage() {
     },
   });
 
-  // Background nudger: gently step the job while the page is open
+  // Smart browser nudger: fast when healthy, backs off when cooling down or after an SMTP notice
   useEffect(() => {
     if (!activeJob || (activeJob.status !== "queued" && activeJob.status !== "running")) return;
     let cancelled = false;
     let timer: ReturnType<typeof setTimeout> | null = null;
 
     const tick = async () => {
+      let nextDelayMs = 200;
       try {
-        await nudgeSenderProcessor({ data: { jobId: activeJob.id } });
+        const res = await nudgeSenderProcessor({ data: { jobId: activeJob.id } });
+        if (res.waitingCooldown) {
+          nextDelayMs = 5000;
+        }
       } catch {
-        // network hiccup, ignore
+        nextDelayMs = 2000;
       } finally {
         if (!cancelled) {
           queryClient.invalidateQueries({ queryKey: ["senderJob", ownerKey] });
-          timer = setTimeout(tick, 1000);
+          timer = setTimeout(tick, nextDelayMs);
         }
       }
     };
 
-    timer = setTimeout(tick, 500);
+    timer = setTimeout(tick, 200);
 
     return () => {
       cancelled = true;
@@ -335,7 +346,7 @@ function SendPage() {
     batchCooldownSeconds;
 
   const isAtBatchBoundary =
-    totalProcessed > 0 && totalProcessed < totalRecipients && totalProcessed % 100 === 0;
+    totalProcessed > 0 && totalProcessed < totalRecipients && totalProcessed % SEND_BATCH === 0;
 
   useEffect(() => {
     if (!activeJob || !isAtBatchBoundary || activeJob.status !== "queued") {
@@ -360,11 +371,13 @@ function SendPage() {
 
   // Accurate status title
   const statusTitle = isCurrentlyWaitingCooldown
-    ? `Batch of 100 finished · Next batch in ${cooldownTimerText}`
+    ? `Batch of ${SEND_BATCH} finished · Next batch in ${cooldownTimerText}`
     : activeJob?.status === "running"
       ? "Sending..."
       : activeJob?.status === "queued"
-        ? "Queued..."
+        ? activeJob.error_message
+          ? "Waiting to retry..."
+          : "Queued..."
         : activeJob?.status === "finished"
           ? failed.length > 0
             ? "Sending finished with some failed emails"
@@ -390,7 +403,7 @@ function SendPage() {
               <div className="flex items-center gap-2">
                 <span
                   className={`inline-block h-2.5 w-2.5 rounded-full ${
-                    isCurrentlyWaitingCooldown
+                    isCurrentlyWaitingCooldown || activeJob.error_message
                       ? "bg-amber-500 animate-pulse"
                       : activeJob.status === "running" || activeJob.status === "queued"
                         ? "bg-primary animate-pulse"
@@ -405,9 +418,9 @@ function SendPage() {
               </div>
               <p className="mt-1 text-xs text-muted-foreground">
                 {isCurrentlyWaitingCooldown
-                  ? `Pausing ${Math.round(jobCooldownSec / 60)} minutes between 100-recipient groups to stay within the configured 10,000 ceiling. Keep this page open while sending continues.`
+                  ? `Pausing ${formatCooldownLabel(jobCooldownSec)} between ${SEND_BATCH}-recipient batches.`
                   : isBackgroundBusy
-                    ? "Sending on the server in batches of 100. Keep this tab open while sending continues."
+                    ? `Sending in batches of ${SEND_BATCH}. You can safely leave this page and it will keep running.`
                     : `Finished at ${new Date(activeJob.updated_at).toLocaleTimeString()}`}
               </p>
             </div>
@@ -434,6 +447,12 @@ function SendPage() {
               )}
             </div>
           </div>
+
+          {activeJob.error_message && (
+            <div className="mt-3 rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-800 dark:text-amber-300">
+              {activeJob.error_message}
+            </div>
+          )}
 
           <div className="mt-4">
             <div className="flex justify-between text-xs text-muted-foreground">
@@ -721,7 +740,9 @@ function SendPage() {
           </div>
 
           <div className="flex items-center gap-2">
-            <span className="text-sm text-muted-foreground">Pause between 100-email batches:</span>
+            <span className="text-sm text-muted-foreground">
+              Pause between {SEND_BATCH}-email batches:
+            </span>
             <select
               className="h-8 rounded-md border border-input bg-transparent px-2 text-sm"
               value={batchCooldownSeconds}

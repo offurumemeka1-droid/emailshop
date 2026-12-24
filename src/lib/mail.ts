@@ -2,13 +2,14 @@
 import { z } from "zod";
 
 export const SENDER_LIMIT = 100_000;
-/** Recipients sent over one SMTP connection per server call (100 emails per batch). */
-export const SEND_BATCH = 100;
+/** Recipients sent over one SMTP connection per server call (500 emails per batch). */
+export const SEND_BATCH = 500;
 
-/** Minimum pause after each 100-recipient batch. */
-export const DEFAULT_BATCH_COOLDOWN_SECONDS = 60;
+/** Minimum pause after each 500-recipient batch. */
+export const DEFAULT_BATCH_COOLDOWN_SECONDS = 30;
 
 export const BATCH_COOLDOWN_CHOICES = [
+  { value: 30, label: "30 seconds" },
   { value: 60, label: "1 minute" },
   { value: 120, label: "2 minutes" },
   { value: 180, label: "3 minutes" },

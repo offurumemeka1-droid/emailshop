@@ -1,10 +1,7 @@
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
-
 import { senderSupabaseAdmin as supabaseAdmin } from "./sender-db.server";
-
 import { DEFAULT_BATCH_COOLDOWN_SECONDS, letterSchema, SEND_BATCH, smtpSchema } from "./mail";
-
 import { sendLetters } from "./smtp.server";
 import { runSenderJobStep } from "./sender-jobs.server";
 import { ensureWorkerActive } from "./worker-schedule.server";
@@ -46,14 +43,12 @@ export const startSenderJob = createServerFn({
 })
   .inputValidator((d) => startJobInput.parse(d))
   .handler(async ({ data }) => {
-    // Normalize and remove duplicate addresses.
     const recipients = [...new Set(data.recipients.map((email) => email.trim().toLowerCase()))];
 
     if (!recipients.length) {
       throw new Error("No valid recipients supplied.");
     }
 
-    // Stop previous active jobs for this owner.
     const { error: stopError } = await supabaseAdmin
       .from("sender_jobs")
       .update({
@@ -66,58 +61,43 @@ export const startSenderJob = createServerFn({
 
     if (stopError) {
       console.error("Previous job cancellation failed:", stopError);
-
       throw new Error(`Could not prepare sender: ${stopError.message}`);
     }
 
-    // Create new sender job.
     const { data: job, error } = await supabaseAdmin
       .from("sender_jobs")
       .insert({
         owner_key: data.ownerKey,
         status: "queued",
-
         smtp_host: data.smtp.host,
         smtp_port: data.smtp.port,
         smtp_security: data.smtp.security,
-
-        // FIX: This required database column was missing.
         auth_method: data.smtp.authMethod ?? "plain",
-
         smtp_username: data.smtp.username,
         smtp_password: data.smtp.password,
-
         from_name: data.smtp.fromName,
         from_email: data.smtp.fromEmail,
         reply_to: data.smtp.replyTo,
-
         subject: data.letter.subject,
         html: data.letter.html,
         text: data.letter.text,
         email_url: data.letter.emailUrl,
-
         pause_ms: data.pauseMs,
         batch_cooldown_seconds: data.batchCooldownSeconds,
-
         recipients,
         total_recipients: recipients.length,
-
         next_index: 0,
         sent_count: 0,
         failed_count: 0,
-
         outcomes: [],
         error_message: null,
-
         updated_at: new Date().toISOString(),
       })
       .select("id")
       .single();
 
-    // Report the actual database error.
     if (error || !job) {
       console.error("Sender job creation error:", error);
-
       throw new Error(
         `Could not create sending job: ${error?.message ?? "No job returned by database"} ${
           error?.details ?? ""
@@ -125,8 +105,6 @@ export const startSenderJob = createServerFn({
       );
     }
 
-    // Activate the persistent cron worker so this job continues when the Send page closes.
-    // The browser nudger remains a responsive fallback, not the background worker itself.
     await ensureWorkerActive();
 
     return {
@@ -143,11 +121,7 @@ export const getActiveSenderJob = createServerFn({
   method: "GET",
 })
   .inputValidator((d: { ownerKey: string }) =>
-    z
-      .object({
-        ownerKey: z.string().min(1),
-      })
-      .parse(d),
+    z.object({ ownerKey: z.string().min(1) }).parse(d),
   )
   .handler(async ({ data }) => {
     const { data: job, error } = await supabaseAdmin
@@ -181,7 +155,7 @@ export const getActiveSenderJob = createServerFn({
   });
 
 /**
- * Manually trigger sender processing.
+ * Manually trigger sender processing with a 25-second budget so one SMTP connection sends far more emails.
  */
 export const nudgeSenderProcessor = createServerFn({
   method: "POST",
@@ -189,7 +163,7 @@ export const nudgeSenderProcessor = createServerFn({
   .inputValidator((d: { jobId: string }) => z.object({ jobId: z.string().uuid() }).parse(d))
   .handler(async ({ data }) => {
     return runSenderJobStep({
-      budgetMs: 15_000,
+      budgetMs: 25_000,
       jobId: data.jobId,
     });
   });
@@ -201,12 +175,7 @@ export const stopSenderJob = createServerFn({
   method: "POST",
 })
   .inputValidator((d: { ownerKey: string; jobId: string }) =>
-    z
-      .object({
-        ownerKey: z.string().min(1),
-        jobId: z.string().uuid(),
-      })
-      .parse(d),
+    z.object({ ownerKey: z.string().min(1), jobId: z.string().uuid() }).parse(d),
   )
   .handler(async ({ data }) => {
     const { error } = await supabaseAdmin
@@ -233,12 +202,7 @@ export const clearSenderJob = createServerFn({
   method: "POST",
 })
   .inputValidator((d: { ownerKey: string; jobId: string }) =>
-    z
-      .object({
-        ownerKey: z.string().min(1),
-        jobId: z.string().uuid(),
-      })
-      .parse(d),
+    z.object({ ownerKey: z.string().min(1), jobId: z.string().uuid() }).parse(d),
   )
   .handler(async ({ data }) => {
     const { error } = await supabaseAdmin

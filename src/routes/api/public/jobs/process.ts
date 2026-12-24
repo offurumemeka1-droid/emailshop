@@ -2,7 +2,7 @@ import { createFileRoute } from "@tanstack/react-router";
 import { authenticateCronRequest } from "@/integrations/supabase/cron-auth";
 
 // Scheduled worker that keeps extraction, sender, and verifier runs moving in the background.
-// Keeps total runtime under pg_net's 5-second timeout and self-chains for continuous throughput.
+// Keeps total runtime under pg_net's 5-second timeout and dispatches the next step reliably.
 export const Route = createFileRoute("/api/public/jobs/process")({
   server: {
     handlers: {
@@ -11,7 +11,7 @@ export const Route = createFileRoute("/api/public/jobs/process")({
         if (authFailure) return authFailure;
 
         const tickStart = Date.now();
-        const totalBudgetMs = 3_800;
+        const totalBudgetMs = 4_200;
 
         const { runExtractionStep } = await import("@/lib/jobs.server");
         const { runSenderJobStep } = await import("@/lib/sender-jobs.server");
@@ -36,8 +36,8 @@ export const Route = createFileRoute("/api/public/jobs/process")({
         let senderWaitingCooldown = false;
         try {
           const senderBudgetMs = Math.max(
-            1_000,
-            Math.min(3_200, totalBudgetMs - (Date.now() - tickStart)),
+            1_500,
+            Math.min(3_600, totalBudgetMs - (Date.now() - tickStart)),
           );
           const sender = await runSenderJobStep({ budgetMs: senderBudgetMs });
           senderActive = sender.active;
@@ -61,18 +61,25 @@ export const Route = createFileRoute("/api/public/jobs/process")({
         // 4. Synchronize worker schedule state
         const scheduleActive = await syncWorkerSchedule();
 
-        // 5. Self-chain immediately when sender (not cooling down) or verifier still has work
+        // 5. Reliably kick the next background tick before returning so Cloudflare doesn't cancel it
         if ((senderActive && !senderWaitingCooldown) || verifierActive) {
           const secret = process.env["EMAILSHOP_CRON_SECRET"] || process.env["LOVABLE_CRON_SECRET"];
           if (secret) {
             const nextUrl = new URL("/api/public/jobs/process", request.url).href;
-            void fetch(nextUrl, {
-              method: "POST",
-              headers: {
-                Authorization: `Bearer ${secret}`,
-                "Content-Type": "application/json",
-              },
-            }).catch(() => {});
+            const controller = new AbortController();
+            const kickTimer = setTimeout(() => controller.abort(), 300);
+            try {
+              await fetch(nextUrl, {
+                method: "POST",
+                headers: {
+                  Authorization: `Bearer ${secret}`,
+                  "Content-Type": "application/json",
+                },
+                signal: controller.signal,
+              }).catch(() => {});
+            } finally {
+              clearTimeout(kickTimer);
+            }
           }
         }
 

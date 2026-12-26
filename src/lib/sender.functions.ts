@@ -153,7 +153,7 @@ export const getActiveSenderJob = createServerFn({
   });
 
 /**
- * Manually trigger sender processing with a 25-second budget so one SMTP connection sends far more emails.
+ * Trigger sender processing with a 45-second budget so one SMTP connection sends far more emails.
  */
 export const nudgeSenderProcessor = createServerFn({
   method: "POST",
@@ -161,7 +161,7 @@ export const nudgeSenderProcessor = createServerFn({
   .inputValidator((d: { jobId: string }) => z.object({ jobId: z.string().uuid() }).parse(d))
   .handler(async ({ data }) => {
     return runSenderJobStep({
-      budgetMs: 25_000,
+      budgetMs: 45_000,
       jobId: data.jobId,
     });
   });

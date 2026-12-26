@@ -9,7 +9,8 @@ import {
   type SmtpSettings,
 } from "./mail";
 
-const TIMEOUT_MS = 25_000;
+const DEFAULT_TIMEOUT_MS = 15_000;
+const QUIT_TIMEOUT_MS = 1_000;
 
 type Reply = { code: number; text: string };
 type Sock = net.Socket | tls.TLSSocket;
@@ -30,12 +31,14 @@ export class Connection {
   private waiting: ((r: Reply | Error) => void) | null = null;
   private failure: Error | null = null;
   private socket: Sock;
+  private readonly timeoutMs: number;
   private readonly onData = (chunk: Buffer | string) => this.feed(chunk.toString());
   private readonly onError = (err: Error) => this.fail(err);
   private readonly onClose = () => this.fail(new Error("Connection closed by the server"));
 
-  constructor(socket: Sock) {
+  constructor(socket: Sock, timeoutMs = DEFAULT_TIMEOUT_MS) {
     this.socket = socket;
+    this.timeoutMs = timeoutMs;
     this.attach(socket);
   }
 
@@ -91,15 +94,16 @@ export class Connection {
     }
   }
 
-  read(): Promise<Reply> {
+  read(timeoutOverrideMs?: number): Promise<Reply> {
     if (this.failure) return Promise.reject(this.failure);
     const queued = this.replies.shift();
     if (queued) return Promise.resolve(queued);
+    const waitMs = timeoutOverrideMs ?? this.timeoutMs;
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         this.fail(new Error("The mail server took too long to answer"));
         this.socket.destroy();
-      }, TIMEOUT_MS);
+      }, waitMs);
       this.waiting = (r) => {
         clearTimeout(timer);
         if (r instanceof Error) reject(r);
@@ -108,14 +112,14 @@ export class Connection {
     });
   }
 
-  async command(line: string, expect: number[]): Promise<Reply> {
-    const reply = this.expect(expect);
+  async command(line: string, expect: number[], timeoutOverrideMs?: number): Promise<Reply> {
+    const reply = this.expect(expect, timeoutOverrideMs);
     this.socket.write(`${line}\r\n`);
     return reply;
   }
 
-  async expect(codes: number[]): Promise<Reply> {
-    const reply = await this.read();
+  async expect(codes: number[], timeoutOverrideMs?: number): Promise<Reply> {
+    const reply = await this.read(timeoutOverrideMs);
     if (!codes.includes(reply.code))
       throw new SmtpError(reply.text || `Server replied ${reply.code}`, reply.code);
     return reply;
@@ -132,7 +136,7 @@ export class Connection {
       const timer = setTimeout(() => {
         s.destroy();
         reject(new Error("Secure connection timed out"));
-      }, TIMEOUT_MS);
+      }, this.timeoutMs);
       const failed = (err: Error) => {
         clearTimeout(timer);
         reject(err);
@@ -155,12 +159,12 @@ export class Connection {
   }
 }
 
-function open(s: SmtpSettings): Promise<Sock> {
+function open(s: SmtpSettings, timeoutMs = DEFAULT_TIMEOUT_MS): Promise<Sock> {
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => {
       sock.destroy();
       reject(new Error("Couldn't reach the mail server"));
-    }, TIMEOUT_MS);
+    }, timeoutMs);
     const done = (sock: Sock) => {
       clearTimeout(timer);
       sock.off("error", fail);
@@ -222,13 +226,14 @@ export async function sendLetters(
   recipients: string[],
   pauseMs: number,
   onResult?: (result: SendResult, index: number) => Promise<void> | void,
-  options?: { shouldStop?: () => boolean },
+  options?: { shouldStop?: () => boolean; timeoutMs?: number },
 ): Promise<{ results: SendResult[]; error?: string }> {
   let conn: Connection | null = null;
   const helloName = resolveHeloName(s.fromEmail, s.host);
+  const timeoutMs = options?.timeoutMs ?? DEFAULT_TIMEOUT_MS;
 
   try {
-    conn = new Connection(await open(s));
+    conn = new Connection(await open(s, timeoutMs), timeoutMs);
     await conn.expect([220]);
     let hello = await conn.command(`EHLO ${helloName}`, [250]);
     if (s.security === "starttls") {
@@ -289,23 +294,21 @@ export async function sendLetters(
       results.push(result);
       await onResult?.(result, i);
     } catch (err) {
-      const result = { email: to, ok: false, error: friendlyError(err) };
+      const message = friendlyError(err);
+      if (!(err instanceof SmtpError)) {
+        // The connection itself broke: stop without marking the rest of the batch failed,
+        // so the sender can resume from this recipient on the next run.
+        conn.close();
+        return { results, error: message };
+      }
+      const result = { email: to, ok: false, error: message };
       results.push(result);
       await onResult?.(result, i);
-      if (!(err instanceof SmtpError)) {
-        // The connection itself broke: the rest of this group can't go out.
-        for (const [restIndex, rest] of recipients.slice(i + 1).entries()) {
-          const failed = { email: rest, ok: false, error: friendlyError(err) };
-          results.push(failed);
-          await onResult?.(failed, i + restIndex + 1);
-        }
-        break;
-      }
     }
   }
 
   try {
-    await conn.command("QUIT", [221]);
+    await conn.command("QUIT", [221], QUIT_TIMEOUT_MS);
   } catch {
     // connection already ended
   } finally {

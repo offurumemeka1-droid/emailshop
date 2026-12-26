@@ -36,8 +36,8 @@ export type SenderJobRow = {
 // In-process lock to guard against overlapping invocations on the same instance
 const activeJobsInFlight = new Set<string>();
 
-// Distributed crash lease: if marked running and touched within 25s, concurrent instances back off
-const LEASE_LOCK_MS = 25_000;
+// Distributed crash lease: if marked running and touched within 30s, concurrent instances back off
+const LEASE_LOCK_MS = 30_000;
 
 // Backoff after a temporary SMTP/login rejection so retries don't keep host rate-limits active
 const ERROR_BACKOFF_MS = 30_000;
@@ -45,12 +45,13 @@ const ERROR_BACKOFF_MS = 30_000;
 // Send up to a full 500-email batch over one authenticated SMTP connection
 const CHUNK_SIZE = SEND_BATCH;
 
-// Flush the growing outcomes array every 25 emails (or at chunk/job end) to cut DB overhead
-const FLUSH_INTERVAL = 25;
+// Flush the growing outcomes array every 50 emails (or every 10s) to cut DB overhead while renewing the lease
+const FLUSH_INTERVAL = 50;
+const FLUSH_MAX_AGE_MS = 10_000;
 
 /** Executes one atomic chunk of emails for the requested or oldest active sender job. */
 async function processSingleBatch(
-  stepBudgetMs = 25_000,
+  stepBudgetMs = 45_000,
   targetJobId?: string,
 ): Promise<{
   active: boolean;
@@ -171,7 +172,6 @@ async function processSingleBatch(
     .eq("id", currentJob.id)
     .eq("status", currentJob.status)
     .eq("next_index", startIdx)
-    .eq("updated_at", currentJob.updated_at)
     .select("id")
     .maybeSingle();
 
@@ -205,11 +205,12 @@ async function processSingleBatch(
     let runningNextIndex = startIdx;
     let runningSentCount = currentJob.sent_count;
     let runningFailedCount = currentJob.failed_count;
+    let lastFlushAt = Date.now();
     const runningNewOutcomes: SendResult[] = [];
 
     const deadline = Date.now() + stepBudgetMs;
-    // Keep reserve tight so short background ticks spend most of their time sending, not closing early
-    const stopReserveMs = Math.min(1500, Math.max(400, Math.floor(stepBudgetMs * 0.15)));
+    const stopReserveMs = Math.min(1200, Math.max(300, Math.floor(stepBudgetMs * 0.1)));
+    const socketTimeoutMs = Math.min(15_000, Math.max(2_500, stepBudgetMs - 400));
 
     const batchResult = await sendLetters(
       smtp,
@@ -222,11 +223,14 @@ async function processSingleBatch(
         else runningFailedCount++;
         runningNewOutcomes.push(res);
 
+        const now = Date.now();
         const isFinishedNow = runningNextIndex >= currentJob.recipients.length;
         const isBatchEnd = idx === batch.length - 1;
         const isFlushInterval = (idx + 1) % FLUSH_INTERVAL === 0;
+        const isFlushDue = now - lastFlushAt >= FLUSH_MAX_AGE_MS;
 
-        if (isFinishedNow || isBatchEnd || isFlushInterval) {
+        if (isFinishedNow || isBatchEnd || isFlushInterval || isFlushDue) {
+          lastFlushAt = now;
           await senderSupabaseAdmin
             .from("sender_jobs")
             .update({
@@ -237,13 +241,14 @@ async function processSingleBatch(
               error_message: null,
               status: isFinishedNow ? "finished" : "running",
               smtp_password: isFinishedNow ? null : currentJob.smtp_password,
-              updated_at: new Date().toISOString(),
+              updated_at: new Date(now).toISOString(),
             })
             .eq("id", currentJob.id);
         }
       },
       {
         shouldStop: () => Date.now() >= deadline - stopReserveMs,
+        timeoutMs: socketTimeoutMs,
       },
     );
 
@@ -327,7 +332,7 @@ export async function runSenderJobStep(opts?: { budgetMs?: number; jobId?: strin
   doneBatch: boolean;
   waitingCooldown?: boolean;
 }> {
-  const budgetMs = opts?.budgetMs ?? 25_000;
+  const budgetMs = opts?.budgetMs ?? 45_000;
   const deadline = Date.now() + budgetMs;
 
   let lastResult = await processSingleBatch(budgetMs, opts?.jobId);
@@ -336,9 +341,9 @@ export async function runSenderJobStep(opts?: { budgetMs?: number; jobId?: strin
     lastResult.active &&
     lastResult.doneBatch &&
     !lastResult.waitingCooldown &&
-    Date.now() < deadline - 1500
+    Date.now() < deadline - 1200
   ) {
-    const remaining = Math.max(1500, deadline - Date.now() - 300);
+    const remaining = Math.max(1200, deadline - Date.now() - 200);
     lastResult = await processSingleBatch(remaining, opts?.jobId);
   }
 

@@ -106,7 +106,6 @@ function SendPage() {
     queryFn: () => getActiveSenderJob({ data: { ownerKey: ownerKey ?? "" } }),
     enabled: Boolean(ownerKey),
     refetchInterval: (query) => {
-
       const status = query.state.data?.status;
 
       return status === "queued" || status === "running" ? 4000 : false;

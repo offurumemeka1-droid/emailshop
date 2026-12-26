@@ -1,303 +1,321 @@
-// Client-safe rules for the Sender: settings shape, placeholders, plain-text fallback and the MIME message.
-import { z } from "zod";
+// Minimal SMTP client over plain sockets: implicit TLS (465), STARTTLS (587) or none.
+import net from "node:net";
+import tls from "node:tls";
+import {
+  buildMime,
+  fillPlaceholders,
+  recipientValues,
+  type Letter,
+  type SmtpSettings,
+} from "./mail";
 
-export const SENDER_LIMIT = 100_000;
-/** Recipients sent over one SMTP connection per server call (500 emails per batch). */
-export const SEND_BATCH = 500;
+const DEFAULT_TIMEOUT_MS = 15_000;
+const QUIT_TIMEOUT_MS = 1_000;
 
-/** Minimum pause after each 500-recipient batch. */
-export const DEFAULT_BATCH_COOLDOWN_SECONDS = 30;
+type Reply = { code: number; text: string };
+type Sock = net.Socket | tls.TLSSocket;
 
-export const BATCH_COOLDOWN_CHOICES = [
-  { value: 30, label: "30 seconds" },
-  { value: 60, label: "1 minute" },
-  { value: 120, label: "2 minutes" },
-  { value: 180, label: "3 minutes" },
-  { value: 300, label: "5 minutes" },
-] as const;
-
-export const PAUSE_CHOICES = [0, 0.5, 1, 3, 5] as const;
-
-const noBreaks = (s: string) => !/[\r\n]/.test(s);
-
-export const smtpSchema = z.object({
-  host: z.string().trim().min(3).max(253).refine(noBreaks),
-  port: z.number().int().min(1).max(65535),
-  security: z.enum(["ssl", "starttls", "none"]),
-  authMethod: z.enum(["plain", "login"]).default("plain"),
-  username: z.string().max(320).refine(noBreaks),
-  password: z.string().max(1024).refine(noBreaks),
-  fromName: z.string().trim().max(120).refine(noBreaks),
-  fromEmail: z.email().trim().max(254),
-  replyTo: z.union([z.email().trim().max(254), z.literal("")]),
-});
-export type SmtpSettings = z.infer<typeof smtpSchema>;
-
-export const letterSchema = z
-  .object({
-    subject: z.string().trim().min(1).max(300).refine(noBreaks),
-    /** The HTML letter; may be empty when a plain-text letter is written instead. */
-    html: z.string().max(200_000).default(""),
-    /** The sender's own plain-text letter; when empty, the plain-text copy is made from the HTML. */
-    text: z.string().max(200_000).default(""),
-    /** What [[-Email-URL-]] turns into; may itself hold [[-Email-]] or [[-Domain-]]. */
-    emailUrl: z.string().trim().max(2000).refine(noBreaks).default(""),
-  })
-  .refine((l) => l.html.trim() !== "" || l.text.trim() !== "", { path: ["html"] });
-export type Letter = z.infer<typeof letterSchema>;
-
-export const EMPTY_SMTP: SmtpSettings = {
-  host: "",
-  port: 587,
-  security: "starttls",
-  authMethod: "plain",
-  username: "",
-  password: "",
-  fromName: "",
-  fromEmail: "",
-  replyTo: "",
-};
-
-/** The usual port for each kind of connection. */
-export const PORT_FOR: Record<SmtpSettings["security"], number> = {
-  ssl: 465,
-  starttls: 587,
-  none: 2525,
-};
-
-/** The replacements shown on the Sender, in the order they are listed there. */
-export const REPLACEMENTS = [
-  { tag: "[[-Email-]]", meaning: "Recipient's email address" },
-  { tag: "[[-Domain-]]", meaning: "Recipient's domain name" },
-  { tag: "[[-Email-URL-]]", meaning: "The link or identifier you set below" },
-] as const;
-
-/**
- * Values a letter can drop in per recipient: [[-Email-]], [[-Domain-]], [[-Email-URL-]]
- * (also written {{email}}, {{domain}}, {{company}}). `emailUrl` is the sender's own link or
- * identifier and may itself hold [[-Email-]] or [[-Domain-]].
- */
-export function recipientValues(email: string, emailUrl = ""): Record<string, string> {
-  const domain = email.split("@")[1] ?? "";
-  const first = domain.split(".")[0] ?? "";
-  const company = first ? first.charAt(0).toUpperCase() + first.slice(1) : "";
-  const base = { email, domain, company };
-  return { ...base, "email-url": fillPlaceholders(emailUrl, base, false) };
-}
-
-/** Fills [[-Name-]] and {{name}} placeholders; names are not case-sensitive, unknown ones are left as written. */
-export function fillPlaceholders(
-  text: string,
-  values: Record<string, string>,
-  escape: boolean,
-): string {
-  return text.replace(
-    /\[\[-\s*([\w-]+?)\s*-\]\]|\{\{\s*([\w-]+)\s*\}\}/g,
-    (match, a?: string, b?: string) => {
-      const value = values[(a ?? b ?? "").toLowerCase()];
-      if (value === undefined) return match;
-      return escape ? escapeHtml(value) : value;
-    },
-  );
-}
-
-function escapeHtml(s: string): string {
-  return s
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;");
-}
-
-/** Readable plain-text version of an HTML letter, sent alongside it for mail apps that don't show HTML. */
-export function htmlToText(html: string): string {
-  return html
-    .replace(/<!--[\s\S]*?-->/g, "")
-    .replace(/<!doctype[^>]*>/gi, "")
-    .replace(/<(script|style|head)[\s\S]*?<\/\1>/gi, "")
-    .replace(
-      /<a\s[^>]*href=["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi,
-      (_, href: string, label: string) => {
-        const text = label.replace(/<[^>]+>/g, "").trim();
-        return text && text !== href ? `${text} (${href})` : href;
-      },
-    )
-    .replace(/<br\s*\/?>/gi, "\n")
-    .replace(/<\/(p|div|h[1-6]|li|tr|table|blockquote)>/gi, "\n\n")
-    .replace(/<li[^>]*>/gi, "- ")
-    .replace(/<[^>]+>/g, "")
-    .replace(/&nbsp;/gi, " ")
-    .replace(/&amp;/gi, "&")
-    .replace(/&lt;/gi, "<")
-    .replace(/&gt;/gi, ">")
-    .replace(/&quot;/gi, '"')
-    .replace(/&#39;/gi, "'")
-    .replace(/&#(\d+);/g, (_, code: string) => String.fromCodePoint(Number(code)))
-    .replace(/&#x([\da-f]+);/gi, (_, code: string) => String.fromCodePoint(parseInt(code, 16)))
-    .replace(/[ \t]+\n/g, "\n")
-    .replace(/\n{3,}/g, "\n\n")
-    .trim();
-}
-
-function base64Utf8(text: string): string {
-  const bytes = new TextEncoder().encode(text);
-  let binary = "";
-  for (let i = 0; i < bytes.length; i += 0x8000) {
-    binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+export class SmtpError extends Error {
+  constructor(
+    message: string,
+    readonly code: number,
+  ) {
+    super(message);
   }
-  return btoa(binary);
 }
 
-/** RFC 2045 standard quoted-printable encoding for email message bodies. */
-export function encodeQuotedPrintable(text: string): string {
-  const lines = text.replace(/\r\n/g, "\n").replace(/\r/g, "\n").split("\n");
-  const encodedLines: string[] = [];
+export class Connection {
+  private buffer = "";
+  private lines: string[] = [];
+  private replies: Reply[] = [];
+  private waiting: ((r: Reply | Error) => void) | null = null;
+  private failure: Error | null = null;
+  private socket: Sock;
+  private readonly timeoutMs: number;
+  private readonly onData = (chunk: Buffer | string) => this.feed(chunk.toString());
+  private readonly onError = (err: Error) => this.fail(err);
+  private readonly onClose = () => this.fail(new Error("Connection closed by the server"));
 
-  for (const line of lines) {
-    const bytes = new TextEncoder().encode(line);
-    let currentLine = "";
+  constructor(socket: Sock, timeoutMs = DEFAULT_TIMEOUT_MS) {
+    this.socket = socket;
+    this.timeoutMs = timeoutMs;
+    this.attach(socket);
+  }
 
-    for (let i = 0; i < bytes.length; i++) {
-      const b = bytes[i]!;
-      const isLast = i === bytes.length - 1;
-      let charStr = "";
+  private attach(socket: Sock) {
+    socket.setEncoding?.("utf8");
+    socket.on("data", this.onData);
+    socket.on("error", this.onError);
+    socket.on("close", this.onClose);
+  }
 
-      if (b >= 33 && b <= 126 && b !== 61) {
-        charStr = String.fromCharCode(b);
-      } else if ((b === 32 || b === 9) && !isLast) {
-        charStr = String.fromCharCode(b);
-      } else {
-        charStr = `=${b.toString(16).toUpperCase().padStart(2, "0")}`;
+  private detach(socket: Sock) {
+    socket.off("data", this.onData);
+    socket.off("error", this.onError);
+    socket.off("close", this.onClose);
+  }
+
+  private fail(err: Error) {
+    this.failure ??= err;
+    const w = this.waiting;
+    this.waiting = null;
+    w?.(err);
+  }
+
+  private feed(text: string) {
+    this.buffer += text;
+    if (this.buffer.length > 65_536) {
+      this.fail(new Error("The mail server sent an oversized reply"));
+      this.socket.destroy();
+      return;
+    }
+    let i: number;
+    while ((i = this.buffer.indexOf("\n")) >= 0) {
+      const line = this.buffer.slice(0, i).replace(/\r$/, "");
+      this.buffer = this.buffer.slice(i + 1);
+      this.lines.push(line);
+      if (this.lines.length > 100 || this.replies.length > 100) {
+        this.fail(new Error("The mail server sent an oversized reply"));
+        this.socket.destroy();
+        return;
       }
-
-      if (currentLine.length + charStr.length > 75) {
-        encodedLines.push(`${currentLine}=`);
-        currentLine = charStr;
-      } else {
-        currentLine += charStr;
+      // "250-..." continues, "250 ..." ends a reply
+      if (/^\d{3}(?: |$)/.test(line)) {
+        const reply = {
+          code: Number(line.slice(0, 3)),
+          text: this.lines.map((l) => l.slice(4)).join("\n"),
+        };
+        this.lines = [];
+        const w = this.waiting;
+        this.waiting = null;
+        if (w) w(reply);
+        else this.replies.push(reply);
       }
     }
-    encodedLines.push(currentLine);
   }
 
-  return encodedLines.join("\r\n");
-}
-
-/** Formats dates with numeric timezone offsets per RFC 5322 section 3.3. */
-export function formatRfc5322Date(date: Date): string {
-  const days = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
-  const months = [
-    "Jan",
-    "Feb",
-    "Mar",
-    "Apr",
-    "May",
-    "Jun",
-    "Jul",
-    "Aug",
-    "Sep",
-    "Oct",
-    "Nov",
-    "Dec",
-  ];
-
-  const dayName = days[date.getUTCDay()] ?? "Sun";
-  const day = String(date.getUTCDate()).padStart(2, "0");
-  const month = months[date.getUTCMonth()] ?? "Jan";
-  const year = date.getUTCFullYear();
-  const hours = String(date.getUTCHours()).padStart(2, "0");
-  const minutes = String(date.getUTCMinutes()).padStart(2, "0");
-  const seconds = String(date.getUTCSeconds()).padStart(2, "0");
-
-  return `${dayName}, ${day} ${month} ${year} ${hours}:${minutes}:${seconds} +0000`;
-}
-
-/** A header value, encoded only when it holds non-ASCII characters. */
-export function encodeHeader(value: string): string {
-  const clean = value.replace(/[\r\n]+/g, " ");
-  return /^[\x20-\x7e]*$/.test(clean) ? clean : `=?UTF-8?B?${base64Utf8(clean)}?=`;
-}
-
-function address(email: string, name?: string): string {
-  if (!name) return `<${email}>`;
-  const encoded = encodeHeader(name);
-  return encoded === name
-    ? `"${name.replace(/["\\]/g, "\\$&")}" <${email}>`
-    : `${encoded} <${email}>`;
-}
-
-export type MimeInput = {
-  fromEmail: string;
-  fromName: string;
-  to: string;
-  replyTo: string;
-  subject: string;
-  html: string;
-  text?: string;
-  messageId: string;
-  boundary: string;
-  date: Date;
-};
-
-/**
- * The full message with SMTP dot-stuffing applied: HTML and plain-text parts, or plain text alone
- * when there is no HTML letter. Encodes message bodies with quoted-printable to prevent spam penalties.
- */
-export function buildMime(m: MimeInput): string {
-  const hasHtml = m.html.trim() !== "";
-  const suppliedText = (m.text ?? "").trim();
-  const textLooksLikeHtml =
-    /<!doctype\s+html|<html(?:\s|>)|<head(?:\s|>)|<body(?:\s|>)|<(?:table|div|p|section|style|script)(?:\s|>)/i.test(
-      suppliedText,
-    );
-  const text = suppliedText
-    ? textLooksLikeHtml
-      ? htmlToText(suppliedText)
-      : suppliedText
-    : htmlToText(m.html);
-  const headers = [
-    `From: ${address(m.fromEmail, m.fromName)}`,
-    `To: <${m.to}>`,
-    ...(m.replyTo ? [`Reply-To: <${m.replyTo}>`] : []),
-    `Subject: ${encodeHeader(m.subject)}`,
-    `Date: ${formatRfc5322Date(m.date)}`,
-    `Message-ID: <${m.messageId}>`,
-    "MIME-Version: 1.0",
-    "Auto-Submitted: auto-generated",
-    "X-Mailer: EmailShop-Sender/1.0",
-  ];
-
-  if (!hasHtml) {
-    const plain = [
-      [
-        ...headers,
-        "Content-Type: text/plain; charset=UTF-8",
-        "Content-Transfer-Encoding: quoted-printable",
-      ].join("\r\n"),
-      "",
-      encodeQuotedPrintable(text),
-      "",
-    ].join("\r\n");
-    return plain.replace(/^\./gm, "..");
+  read(timeoutOverrideMs?: number): Promise<Reply> {
+    if (this.failure) return Promise.reject(this.failure);
+    const queued = this.replies.shift();
+    if (queued) return Promise.resolve(queued);
+    const waitMs = timeoutOverrideMs ?? this.timeoutMs;
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.fail(new Error("The mail server took too long to answer"));
+        this.socket.destroy();
+      }, waitMs);
+      this.waiting = (r) => {
+        clearTimeout(timer);
+        if (r instanceof Error) reject(r);
+        else resolve(r);
+      };
+    });
   }
 
-  headers.push(`Content-Type: multipart/alternative; boundary="${m.boundary}"`);
-  const part = (type: string, body: string) =>
-    [
-      `--${m.boundary}`,
-      `Content-Type: ${type}; charset=UTF-8`,
-      "Content-Transfer-Encoding: quoted-printable",
-      "",
-      encodeQuotedPrintable(body),
-    ].join("\r\n");
+  async command(line: string, expect: number[], timeoutOverrideMs?: number): Promise<Reply> {
+    const reply = this.expect(expect, timeoutOverrideMs);
+    this.socket.write(`${line}\r\n`);
+    return reply;
+  }
 
-  const message = [
-    headers.join("\r\n"),
-    "",
-    part("text/plain", text),
-    part("text/html", m.html),
-    `--${m.boundary}--`,
-    "",
-  ].join("\r\n");
-  return message.replace(/^\./gm, "..");
+  async expect(codes: number[], timeoutOverrideMs?: number): Promise<Reply> {
+    const reply = await this.read(timeoutOverrideMs);
+    if (!codes.includes(reply.code))
+      throw new SmtpError(reply.text || `Server replied ${reply.code}`, reply.code);
+    return reply;
+  }
+
+  write(data: string) {
+    this.socket.write(data);
+  }
+
+  async upgrade(host: string) {
+    const plain = this.socket;
+    this.detach(plain);
+    const secure = await new Promise<tls.TLSSocket>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        s.destroy();
+        reject(new Error("Secure connection timed out"));
+      }, this.timeoutMs);
+      const failed = (err: Error) => {
+        clearTimeout(timer);
+        reject(err);
+      };
+      const s = tls.connect({ socket: plain as net.Socket, servername: host }, () => {
+        clearTimeout(timer);
+        s.off("error", failed);
+        resolve(s);
+      });
+      s.once("error", failed);
+    });
+    this.socket = secure;
+    this.attach(secure);
+  }
+
+  close() {
+    this.detach(this.socket);
+    this.socket.on("error", () => {});
+    this.socket.destroy();
+  }
+}
+
+function open(s: SmtpSettings, timeoutMs = DEFAULT_TIMEOUT_MS): Promise<Sock> {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      sock.destroy();
+      reject(new Error("Couldn't reach the mail server"));
+    }, timeoutMs);
+    const done = (sock: Sock) => {
+      clearTimeout(timer);
+      sock.off("error", fail);
+      resolve(sock);
+    };
+    const fail = (err: Error) => {
+      clearTimeout(timer);
+      reject(err);
+    };
+    const sock: Sock =
+      s.security === "ssl"
+        ? tls.connect({ host: s.host, port: s.port, servername: s.host }, () => done(sock))
+        : net.connect({ host: s.host, port: s.port }, () => done(sock));
+    sock.once("error", fail);
+  });
+}
+
+const b64 = (s: string) => Buffer.from(s, "utf8").toString("base64");
+
+/** Identifies client domain for EHLO/HELO; never falls back to "localhost" to avoid spam filters. */
+export function resolveHeloName(fromEmail: string, host: string): string {
+  const domain = fromEmail.split("@")[1]?.trim();
+  if (domain && domain.includes(".")) return domain;
+  if (host && host.includes(".")) return host;
+  return "client.mail";
+}
+
+/** Plain words for what went wrong, without raw server output. */
+export function friendlyError(err: unknown): string {
+  if (err instanceof SmtpError) {
+    if (err.code === 535 || err.code === 534)
+      return "The mail server rejected the username or password.";
+    if (err.code === 530)
+      return "The mail server needs a username and password, or a secure connection.";
+    if (err.code === 550 || err.code === 551 || err.code === 553)
+      return "The mail server rejected the sender or recipient address.";
+    if (err.code === 452 || err.code === 421)
+      return "The mail server is temporarily unavailable or its sending limit was reached.";
+    return `The mail server refused the request (SMTP ${err.code}).`;
+  }
+  const msg = err instanceof Error ? err.message : "";
+  if (/ENOTFOUND|getaddrinfo|EAI_AGAIN/i.test(msg))
+    return "That mail server address couldn't be found.";
+  if (/ECONNREFUSED/i.test(msg)) return "The mail server refused the connection. Check the port.";
+  if (/certificate|ssl|tls|wrong version/i.test(msg))
+    return "Secure connection failed. Try the other security option (SSL/TLS on 465, STARTTLS on 587).";
+  if (/too long|reach|timed? ?out|ETIMEDOUT/i.test(msg))
+    return "The mail server didn't answer. Check the server address and port (port 25 is usually blocked).";
+  if (/closed/i.test(msg)) return "The mail server closed the connection.";
+  return "Couldn't send through this mail server. Check the settings.";
+}
+
+export type SendResult = { email: string; ok: boolean; error?: string };
+
+/** Opens one connection, signs in, sends the letter to each recipient, and reports each outcome. */
+export async function sendLetters(
+  s: SmtpSettings,
+  letter: Letter,
+  recipients: string[],
+  pauseMs: number,
+  onResult?: (result: SendResult, index: number) => Promise<void> | void,
+  options?: { shouldStop?: () => boolean; timeoutMs?: number },
+): Promise<{ results: SendResult[]; error?: string }> {
+  let conn: Connection | null = null;
+  const helloName = resolveHeloName(s.fromEmail, s.host);
+  const timeoutMs = options?.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+
+  try {
+    conn = new Connection(await open(s, timeoutMs), timeoutMs);
+    await conn.expect([220]);
+    let hello = await conn.command(`EHLO ${helloName}`, [250]);
+    if (s.security === "starttls") {
+      await conn.command("STARTTLS", [220]);
+      await conn.upgrade(s.host);
+      hello = await conn.command(`EHLO ${helloName}`, [250]);
+    }
+    if (s.username) {
+      const methods =
+        hello.text
+          .match(/^AUTH[= ](.+)$/im)?.[1]
+          ?.toUpperCase()
+          .split(/\s+/) ?? [];
+      if (!methods.includes("PLAIN") && methods.includes("LOGIN")) {
+        await conn.command("AUTH LOGIN", [334]);
+        await conn.command(b64(s.username), [334]);
+        await conn.command(b64(s.password), [235]);
+      } else {
+        const credentials = b64(`\0${s.username}\0${s.password}`);
+        const auth = await conn.command(`AUTH PLAIN ${credentials}`, [235, 334]);
+        if (auth.code === 334) await conn.command(credentials, [235]);
+      }
+    }
+  } catch (err) {
+    conn?.close();
+    return { results: [], error: friendlyError(err) };
+  }
+
+  const results: SendResult[] = [];
+  const domain = helloName;
+
+  for (const [i, to] of recipients.entries()) {
+    if (options?.shouldStop?.()) break;
+    if (i > 0 && pauseMs > 0) await new Promise((r) => setTimeout(r, pauseMs));
+    if (options?.shouldStop?.()) break;
+    const values = recipientValues(to, letter.emailUrl);
+    try {
+      await conn.command(`MAIL FROM:<${s.fromEmail}>`, [250]);
+      await conn.command(`RCPT TO:<${to}>`, [250, 251]);
+      await conn.command("DATA", [354]);
+      const id = crypto.randomUUID();
+      conn.write(
+        buildMime({
+          fromEmail: s.fromEmail,
+          fromName: s.fromName,
+          to,
+          replyTo: s.replyTo,
+          subject: fillPlaceholders(letter.subject, values, false),
+          html: fillPlaceholders(letter.html, values, true),
+          text: fillPlaceholders(letter.text, values, false),
+          messageId: `${id}@${domain}`,
+          boundary: `es-${id}`,
+          date: new Date(),
+        }),
+      );
+      await conn.command(".", [250]);
+      const result = { email: to, ok: true };
+      results.push(result);
+      await onResult?.(result, i);
+    } catch (err) {
+      const result = { email: to, ok: false, error: friendlyError(err) };
+      results.push(result);
+      await onResult?.(result, i);
+      if (!(err instanceof SmtpError)) {
+        // The connection itself broke: the rest of this group can't go out.
+        for (const [restIndex, rest] of recipients.slice(i + 1).entries()) {
+          const failed = { email: rest, ok: false, error: friendlyError(err) };
+          results.push(failed);
+          await onResult?.(failed, i + restIndex + 1);
+        }
+        break;
+      }
+    }
+  }
+
+  try {
+    await conn.command("QUIT", [221], QUIT_TIMEOUT_MS);
+  } catch {
+    // connection already ended
+  } finally {
+    conn.close();
+  }
+
+  return { results };
 }
